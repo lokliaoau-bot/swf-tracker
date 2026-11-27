@@ -281,3 +281,15 @@ def test_split_rules_on_real_cases():
     curr = {("K", ""): ["KLA", 7000.0, 2_100_000.0]}         # 股数 ×7、价格 ÷3.3：像拆股，但哪个倍数都对不上
     r = build.diff(prev, curr)[0]
     assert r["t"] == "SPLIT" and r["est"] is None and r["pct"] is None and r["split"] is None
+
+
+def test_form4_after_only_when_one_holding_chain():
+    """GIC 卖 Medline 的 Form 4：两个持股主体交错，最后一行不是总持股 → 不给“之后持股”。"""
+    two = [{"shares": 2570999, "ad": "D", "after": 20231483}, {"shares": 7146941, "ad": "D", "after": 84408506},
+           {"shares": 1688690, "ad": "D", "after": 18542793}, {"shares": 7183013, "ad": "D", "after": 77225493}]
+    assert build.chain_after(two) is None
+    one = [{"shares": 100, "ad": "A", "after": 1100}, {"shares": 50, "ad": "D", "after": 1050}]
+    assert build.chain_after(one) == 1050
+    f = {"codes": [{"c": "S"}], "net_shares": -18589643, "after": None, "issuer": {"name": "Medline Inc."}, "txs": []}
+    g = insight.guess_f4(f)
+    assert g["k"] == "TRIM" and "约占原来持股" not in g["why"]

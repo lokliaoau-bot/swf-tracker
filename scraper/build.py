@@ -394,6 +394,21 @@ def ownership_rows(events: dict, tickers: dict, pidx, fund_names: dict, caps: di
     return rows
 
 
+def chain_after(txs: list[dict]):
+    """交易后持股：只有几笔交易连得成一条持股链（上一笔的“之后持股”± 这一笔股数 = 这一笔的“之后持股”）才给。
+
+    一份 Form 4 里常有几个持股主体（例如 GIC 本身和旗下子公司各一行），这时最后一行只是其中一个主体的持股，
+    拿它当“交易后持股”会少算 → 宁缺毋错，返回 None。
+    """
+    chain = [(_f(t.get("after")), _f(t.get("shares")), t.get("ad")) for t in txs]
+    if not chain or any(a is None or sh is None for a, sh, _ in chain):
+        return None
+    for (a0, _, _), (a1, sh1, ad1) in zip(chain, chain[1:]):
+        if abs(a0 + (sh1 if ad1 == "A" else -sh1) - a1) > max(1.0, abs(a1) * 1e-6):
+            return None
+    return chain[-1][0]
+
+
 def insider_rows(events: dict, tickers: dict) -> list[dict]:
     rows = []
     for acc, e in events.items():
@@ -414,7 +429,7 @@ def insider_rows(events: dict, tickers: dict) -> list[dict]:
                        "ticker": _s(iss.get("ticker"), 12) or tickers.get(iss.get("cik") or "")},
             "dir": "UP" if net_sh > 0 else "DOWN" if net_sh < 0 else "SAME",
             "net_shares": net_sh, "net_usd": round(net_v) if priced else None,
-            "after": _f(txs[-1].get("after")),
+            "after": chain_after(txs),
             "codes": [{"c": c, "zh": F4_CODES.get(c, c)} for c in codes],
             "txs": [{"date": _s(t.get("date"), 10), "code": _s(t.get("code"), 2), "ad": _s(t.get("ad"), 1),
                      "shares": _f(t.get("shares")), "price": _f(t.get("price")), "after": _f(t.get("after"))}

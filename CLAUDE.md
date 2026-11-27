@@ -85,13 +85,17 @@ gh 在 `C:\Users\Administrator\AppData\Local\Programs\gh\bin\gh.exe`（不在 PA
       5. 拆股在股价大涨大跌时认不出（Booking 1 拆 25、KLA 1 拆 8）→ `split_factor` 两条规则 + `looks_like_split`（倍数说不准就不估金额）
       6. 13D 原文：“May 2” 被当成 may；“no board seats … non-voting observer” 被当成派董事；合并完成（过去式）另标“合并已完成”
       7. 指数型基金整只卖光大公司（挪威卖光卡特彼勒，道德排除）→ 提示查新闻；ETF 单独标；期权不列进“值得注意的动作”
-- [ ] 推 dev-r1 后再跑一次（PARSER_VERSION=2 会全部重读，约 3 分钟），核对：13F 每份 `entries` = 持仓行数（保密的除外）、
-      13D/G 抽查 10 条原文（用内置浏览器看 sec.gov，不要用脚本抓——SEC 要联系方式，邮箱不能由 AI 发出）
+- [x] 第二次真实运行（run 45987468830，PARSER_VERSION=2 全部重读）：312 份、失败 0、53 秒。核对结果（用内置浏览器看 sec.gov 原文；
+      不要用脚本抓 SEC——要联系方式，邮箱不能由 AI 发出）：
+      13D/G 抽查 10 份（PIF-EA、QIA-GBTG、GIC-Medline、ADIA-Jersey Mike's、CIC-Teck、KIA-Bloom、QIA-West Bay、淡马锡-Zegna、
+      GIC-StandardAero、NBIM-Zoom）股数/比例/事件日全对；13F：NBIM、PIF、KIC 每份行数 = 封面持仓数，NBIM 2026Q2 合计 $1,003,234,964,718、
+      淡马锡 2025Q4 合计 $31,574,813,200 与封面一致（淡马锡行数少几行是同一 CUSIP 多行合并）；挪威 3 个保密季度都识别出来。
+      Form 4 抽查 GIC-Medline 5 笔全对；发现“交易后持股”在多个持股主体时只取了最后一行 → `chain_after`，连不成一条链就不给
+- [ ] 等用户决定：`main` fast-forward 到 `dev-r1`，用户开 Pages（Settings → Pages → Deploy from a branch → main / root）
 - [ ] 拉下 `dev-r1` 的 `data/` 逐条看：`view.json` 的 `last_run.errors` 应为空或只有“再点一次”；
       9 个 CIK 都在 `state.json` 的 `verified` 里（登记名对得上）；`filings.json` 里 failed 的逐个看 `err`；
       13D/G 的方向、比例和 SEC 原文抽查 10 条；13F 每家基金的季度、持仓数、组合市值和 SEC 网页对一下
-- [ ] 真实数据里发现的问题：改代码 → 本地 `pytest` + `frontend_check.py` → 推 dev-r1 → 再跑一次
-- [ ] 都没问题：`main` fast-forward 到 `dev-r1`，用户开 Pages（Settings → Pages → Deploy from a branch → main / root）
+
 
 **第三轮最可能出问题的地方**（离线测不到的）：真实 13G/13D XML 里没见过的写法；13F 持仓表文件名；旧式文本 13G 的正则；
 Form 4 的 `primaryDocument` 路径；申报头信息（`-index-headers.html`）的格式；NBIM 13F 很大（约 2,000 行）是否超时。
