@@ -92,9 +92,6 @@ gh 在 `C:\Users\Administrator\AppData\Local\Programs\gh\bin\gh.exe`（不在 PA
       淡马锡 2025Q4 合计 $31,574,813,200 与封面一致（淡马锡行数少几行是同一 CUSIP 多行合并）；挪威 3 个保密季度都识别出来。
       Form 4 抽查 GIC-Medline 5 笔全对；发现“交易后持股”在多个持股主体时只取了最后一行 → `chain_after`，连不成一条链就不给
 - [ ] 等用户决定：`main` fast-forward 到 `dev-r1`，用户开 Pages（Settings → Pages → Deploy from a branch → main / root）
-- [ ] 拉下 `dev-r1` 的 `data/` 逐条看：`view.json` 的 `last_run.errors` 应为空或只有“再点一次”；
-      9 个 CIK 都在 `state.json` 的 `verified` 里（登记名对得上）；`filings.json` 里 failed 的逐个看 `err`；
-      13D/G 的方向、比例和 SEC 原文抽查 10 条；13F 每家基金的季度、持仓数、组合市值和 SEC 网页对一下
 
 
 **第三轮最可能出问题的地方**（离线测不到的）：真实 13G/13D XML 里没见过的写法；13F 持仓表文件名；旧式文本 13G 的正则；
