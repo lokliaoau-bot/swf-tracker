@@ -92,8 +92,9 @@ gh 在 `C:\Users\Administrator\AppData\Local\Programs\gh\bin\gh.exe`（不在 PA
       淡马锡 2025Q4 合计 $31,574,813,200 与封面一致（淡马锡行数少几行是同一 CUSIP 多行合并）；挪威 3 个保密季度都识别出来。
       Form 4 抽查 GIC-Medline 5 笔全对；发现“交易后持股”在多个持股主体时只取了最后一行 → `chain_after`，连不成一条链就不给
 - [x] 用户 2026-11-27 同意合并：`main` fast-forward 到 `dev-r1`（三轮审查通过）
-- [ ] 用户开 Pages（Settings → Pages → Deploy from a branch → main / root），网页“GitHub 设置”里填 Fine-grained token；
-      以后按钮默认抓 `main`。之后的改动照旧开新的 `dev-*` 分支
+- [x] Pages 已开（2026-11-27，用户要求由 Claude Code 用 gh 开，main / root）：https://lokliaoau-bot.github.io/swf-tracker/
+- [ ] 用户在网页“GitHub 设置”里填自己的 Fine-grained token（只勾本仓库，Actions 读写、Contents 只读）后才能点按钮抓取；
+      按钮默认抓 `main`。之后的改动照旧开新的 `dev-*` 分支，审查后再合并
 
 
 **第三轮最可能出问题的地方**（离线测不到的）：真实 13G/13D XML 里没见过的写法；13F 持仓表文件名；旧式文本 13G 的正则；
