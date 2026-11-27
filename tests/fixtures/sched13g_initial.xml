@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/schedule13g" xmlns:ns2="http://www.sec.gov/edgar/common">
+  <headerData>
+    <submissionType>SCHEDULE 13G</submissionType>
+    <filerInfo><filer><filerCredentials><cik>0001441449</cik><ccc>XXXXXXXX</ccc></filerCredentials></filer>
+    <liveTestFlag>LIVE</liveTestFlag></filerInfo>
+  </headerData>
+  <formData>
+    <coverPageHeader>
+      <securitiesClassTitle>Common Stock</securitiesClassTitle>
+      <eventDateRequiresFilingThisStatement>03/20/2026</eventDateRequiresFilingThisStatement>
+      <issuerInfo>
+        <issuerCik>0009999999</issuerCik>
+        <issuerName>EXAMPLE ROBOTICS INC</issuerName>
+        <issuerCusips><issuerCusipNumber>12345A101</issuerCusipNumber></issuerCusips>
+      </issuerInfo>
+      <designateRulesPursuantThisScheduleFiled><designateRulePursuantThisScheduleFiled>Rule 13d-1(c)</designateRulePursuantThisScheduleFiled></designateRulesPursuantThisScheduleFiled>
+    </coverPageHeader>
+    <coverPageHeaderReportingPersonDetails>
+      <reportingPersonName>Qatar Investment Authority</reportingPersonName>
+      <citizenshipOrOrganization>S3</citizenshipOrOrganization>
+      <reportingPersonBeneficiallyOwnedNumberOfShares>
+        <soleVotingPower>6000000</soleVotingPower><sharedVotingPower>0</sharedVotingPower>
+        <soleDispositivePower>6000000</soleDispositivePower><sharedDispositivePower>0</sharedDispositivePower>
+      </reportingPersonBeneficiallyOwnedNumberOfShares>
+      <reportingPersonBeneficiallyOwnedAggregateNumberOfShares>6000000</reportingPersonBeneficiallyOwnedAggregateNumberOfShares>
+      <aggregateAmountExcludesCertainSharesFlag>N</aggregateAmountExcludesCertainSharesFlag>
+      <classPercent>6.1</classPercent>
+      <typeOfReportingPerson>OO</typeOfReportingPerson>
+    </coverPageHeaderReportingPersonDetails>
+    <coverPageHeaderReportingPersonDetails>
+      <reportingPersonName>Example Holding LLC</reportingPersonName>
+      <reportingPersonBeneficiallyOwnedAggregateNumberOfShares>6000000</reportingPersonBeneficiallyOwnedAggregateNumberOfShares>
+      <classPercent>6.1</classPercent>
+      <typeOfReportingPerson>CO</typeOfReportingPerson>
+    </coverPageHeaderReportingPersonDetails>
+  </formData>
+</edgarSubmission>

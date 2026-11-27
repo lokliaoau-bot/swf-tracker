@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/thirteenffiler" xmlns:com="http://www.sec.gov/edgar/common">
+  <headerData><submissionType>13F-HR</submissionType>
+    <filerInfo><filer><credentials><cik>0001767640</cik><ccc>XXXXXXXX</ccc></credentials></filer><periodOfReport>06-30-2026</periodOfReport></filerInfo></headerData>
+  <formData>
+    <coverPage><reportCalendarOrQuarter>06-30-2026</reportCalendarOrQuarter><isAmendment>false</isAmendment>
+      <filingManager><name>PUBLIC INVESTMENT FUND</name></filingManager><reportType>13F HOLDINGS REPORT</reportType></coverPage>
+    <summaryPage><tableEntryTotal>3</tableEntryTotal><tableValueTotal>0</tableValueTotal></summaryPage>
+  </formData>
+</edgarSubmission>

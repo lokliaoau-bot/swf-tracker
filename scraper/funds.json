@@ -1,0 +1,26 @@
+{
+  "_说明": "改名单只改这个文件。只按 SEC 的 CIK 编号匹配，名字只用于显示。CIK 是 2026-11 对着 SEC 原始申报核对过的；新加的 CIK 第一次运行时脚本会去 SEC 拉官方登记名，和 expect 对不上就不追它，并在网页上提醒。",
+  "funds": [
+    {"code": "NBIM", "zh": "挪威主权基金", "en": "Norges Bank (NBIM)", "ciks": {"0001374170": "NORGES BANK"},
+     "note": "13F 为主；单一公司持股上限 10%"},
+    {"code": "CIC", "zh": "中投公司", "en": "China Investment Corp", "ciks": {"0001468702": "CHINA INVESTMENT CORP"},
+     "note": "另有一个同名 CIK 0001494562 是交 10-K 的普通公司，不是中投，不要加"},
+    {"code": "SAFE_IC", "zh": "外管局投资公司（华安）", "en": "SAFE Investment Company", "ciks": {}, "lei": "549300J22EU1A0WATN43",
+     "note": "SEC 上没有可核实的 CIK，不追（宁缺毋错）"},
+    {"code": "ADIA", "zh": "阿布扎比投资局", "en": "Abu Dhabi Investment Authority", "ciks": {"0001362558": "ABU DHABI INVESTMENT AUTHORITY"},
+     "lei": "J1Y4PL5OEWM2K0OMTW95", "note": "不交 13F，主要看 13D/13G、Form 4"},
+    {"code": "KIA", "zh": "科威特投资局", "en": "Kuwait Investment Authority", "ciks": {"0000933491": "KUWAIT INVESTMENT AUTHORITY"},
+     "note": "常和伦敦的 KIO 联合申报"},
+    {"code": "PIF", "zh": "沙特公共投资基金", "en": "Public Investment Fund", "ciks": {"0001767640": "PUBLIC INVESTMENT FUND"},
+     "note": "13F + 大股东身份的 Form 4"},
+    {"code": "GIC", "zh": "新加坡 GIC", "en": "GIC Private Ltd", "ciks": {"0000936828": "GOVERNMENT OF SINGAPORE INVESTMENT"},
+     "note": "SEC 登记名还是旧称 Government of Singapore Investment Corp"},
+    {"code": "TEMASEK", "zh": "淡马锡", "en": "Temasek Holdings", "ciks": {"0001021944": "TEMASEK HOLDINGS"},
+     "note": "13F 合并申报旗下子公司"},
+    {"code": "QIA", "zh": "卡塔尔投资局", "en": "Qatar Investment Authority", "ciks": {"0001441449": "QATAR INVESTMENT AUTHORITY"},
+     "note": "13G 常附子公司清单"},
+    {"code": "KIC", "zh": "韩国投资公司", "en": "Korea Investment Corp", "ciks": {"0001441689": "KOREA INVESTMENT CORP"}},
+    {"code": "HKMA", "zh": "香港金管局外汇基金", "en": "Hong Kong Monetary Authority", "ciks": {},
+     "note": "主要通过外部管理人投资，SEC 上没有自己的申报，不追"}
+  ]
+}

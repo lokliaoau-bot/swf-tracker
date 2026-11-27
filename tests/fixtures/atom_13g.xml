@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>Latest Filings</title>
+<entry>
+<title>SCHEDULE 13G - EXAMPLE ROBOTICS INC (0009999999) (Subject)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/9999999/000114036126000100/0001140361-26-000100-index.htm"/>
+<updated>2026-03-24T16:05:26-04:00</updated>
+<id>urn:tag:sec.gov,2008:accession-number=0001140361-26-000100</id>
+</entry>
+<entry>
+<title>SCHEDULE 13G - Qatar Investment Authority (0001441449) (Filed by)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/1441449/000114036126000100/0001140361-26-000100-index.htm"/>
+<updated>2026-03-24T16:05:26-04:00</updated>
+<id>urn:tag:sec.gov,2008:accession-number=0001140361-26-000100</id>
+</entry>
+<entry>
+<title>SCHEDULE 13G - Some Other Fund LP (0001234567) (Filed by)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/1234567/000999999926000001/0009999999-26-000001-index.htm"/>
+<updated>2026-03-24T16:01:00-04:00</updated>
+<id>urn:tag:sec.gov,2008:accession-number=0009999999-26-000001</id>
+</entry>
+</feed>

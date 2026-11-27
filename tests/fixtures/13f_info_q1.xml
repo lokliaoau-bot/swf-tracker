@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<informationTable xmlns="http://www.sec.gov/edgar/document/thirteenf/informationtable">
+  <infoTable><nameOfIssuer>EXAMPLE ROBOTICS INC</nameOfIssuer><titleOfClass>COM</titleOfClass><cusip>12345A101</cusip><value>150000000</value><shrsOrPrnAmt><sshPrnamt>6000000</sshPrnamt><sshPrnamtType>SH</sshPrnamtType></shrsOrPrnAmt><investmentDiscretion>SOLE</investmentDiscretion><votingAuthority><Sole>6000000</Sole><Shared>0</Shared><None>0</None></votingAuthority></infoTable>
+  <infoTable><nameOfIssuer>EXAMPLE GAMES CORP</nameOfIssuer><titleOfClass>COM</titleOfClass><cusip>22222B102</cusip><value>500000000</value><shrsOrPrnAmt><sshPrnamt>10000000</sshPrnamt><sshPrnamtType>SH</sshPrnamtType></shrsOrPrnAmt><investmentDiscretion>SOLE</investmentDiscretion><votingAuthority><Sole>10000000</Sole><Shared>0</Shared><None>0</None></votingAuthority></infoTable>
+  <infoTable><nameOfIssuer>EXAMPLE AIR LTD</nameOfIssuer><titleOfClass>COM</titleOfClass><cusip>33333C103</cusip><value>80000000</value><shrsOrPrnAmt><sshPrnamt>2000000</sshPrnamt><sshPrnamtType>SH</sshPrnamtType></shrsOrPrnAmt><investmentDiscretion>SOLE</investmentDiscretion><votingAuthority><Sole>2000000</Sole><Shared>0</Shared><None>0</None></votingAuthority></infoTable>
+</informationTable>

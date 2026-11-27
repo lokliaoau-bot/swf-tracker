@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/schedule13D" xmlns:com="http://www.sec.gov/edgar/common">
+  <headerData>
+    <submissionType>SCHEDULE 13D</submissionType>
+    <filerInfo><filer><filerCredentials><cik>0001767640</cik><ccc>XXXXXXXX</ccc></filerCredentials></filer><liveTestFlag>LIVE</liveTestFlag></filerInfo>
+  </headerData>
+  <formData>
+    <coverPageHeader>
+      <securitiesClassTitle>Units</securitiesClassTitle>
+      <dateOfEvent>12/10/2025</dateOfEvent>
+      <previouslyFiledFlag>false</previouslyFiledFlag>
+      <issuerInfo><issuerCIK>0008888888</issuerCIK><issuerCUSIP>98765B202</issuerCUSIP><issuerName>EXAMPLE CREDIT BDC LLC</issuerName></issuerInfo>
+    </coverPageHeader>
+    <reportingPersons>
+      <reportingPersonInfo>
+        <reportingPersonCIK>0001767640</reportingPersonCIK>
+        <reportingPersonName>Public Investment Fund</reportingPersonName>
+        <soleVotingPower>9946940.54</soleVotingPower><sharedVotingPower>0</sharedVotingPower>
+        <aggregateAmountOwned>9946940.54</aggregateAmountOwned>
+        <percentOfClass>97.08</percentOfClass>
+        <typeOfReportingPerson>OO</typeOfReportingPerson>
+      </reportingPersonInfo>
+    </reportingPersons>
+    <items1To7><item4><transactionPurpose>Investment purposes. The Reporting Person may acquire additional Units.</transactionPurpose></item4></items1To7>
+  </formData>
+</edgarSubmission>

@@ -1,0 +1,614 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>主权基金雷达</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#F3F2EE" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#11151C" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="主权基金雷达">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  color-scheme: light;
+  --paper: #F3F2EE; --surface: #FFFFFF; --ink: #161B24; --muted: #5E6672; --rule: #D8D6CF;
+  --primary: #23406E; --primary-ink: #FFFFFF; --up: #2D7A46; --down: #A3423A; --flat: #6B6F76; --gold: #8A6414;
+  --warn-bg: #FFF4D6; --warn-ink: #6B4E00; --hover: #F8F7F4;
+  --font: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #11151C; --surface: #19202A; --ink: #E4E8EE; --muted: #97A1AD; --rule: #2C3542;
+    --primary: #7FA3DB; --primary-ink: #0D1420; --up: #6CC58A; --down: #E58A80; --flat: #A0A6AE; --gold: #E0B861;
+    --warn-bg: #3A3014; --warn-ink: #F2D88A; --hover: #1E2733;
+  }
+}
+*, *::before, *::after { box-sizing: inherit; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--font); font-size: 15px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+main { max-width: 1100px; margin: 0 auto; padding: 28px 18px 60px; }
+a { color: var(--primary); }
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+header.top { display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: flex-end; justify-content: space-between; padding-bottom: 18px; border-bottom: 2px solid var(--ink); }
+h1 { font-size: 30px; line-height: 1.15; margin: 0 0 6px; font-weight: 700; letter-spacing: -0.01em; }
+.lede { margin: 0; color: var(--muted); max-width: 62ch; }
+.run { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+#runBtn { background: var(--primary); color: var(--primary-ink); border: 0; border-radius: 6px; padding: 14px 26px; font-size: 17px; font-weight: 600; cursor: pointer; min-width: 200px; }
+#runBtn[disabled] { opacity: .65; cursor: progress; }
+#status { font-size: 13px; color: var(--muted); min-height: 1.4em; text-align: right; max-width: 40em; }
+#status.err { color: var(--down); }
+.notice { margin: 16px 0 0; padding: 10px 14px; border-radius: 6px; background: var(--warn-bg); color: var(--warn-ink); font-size: 14px; }
+.notice ul { margin: 4px 0 0; padding-left: 1.2em; }
+
+.funds { display: grid; grid-template-columns: repeat(6, 1fr); margin: 24px 0 8px; border-top: 1px solid var(--rule); border-left: 1px solid var(--rule); }
+.fund { appearance: none; text-align: left; background: var(--surface); border: 0; border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: 10px 12px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 1px; min-height: 74px; }
+.fund .n { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.fund .name { font-size: 13px; color: var(--muted); line-height: 1.3; }
+.fund.off .n, .fund.off .name { color: var(--rule); }
+.fund.off .name { color: var(--muted); opacity: .6; }
+.fund[aria-pressed="true"] { box-shadow: inset 0 -4px 0 var(--primary); }
+.fund[aria-pressed="true"] .name { color: var(--ink); }
+
+.tabs { display: flex; gap: 0; margin: 22px 0 0; border-bottom: 1px solid var(--rule); overflow-x: auto; }
+.tabs button { border: 0; background: transparent; padding: 10px 16px; cursor: pointer; font-size: 15px; color: var(--muted); border-bottom: 3px solid transparent; white-space: nowrap; }
+.tabs button[aria-selected="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--ink); }
+.tabs .k { font-size: 12px; color: var(--muted); margin-left: 4px; font-weight: 400; }
+.filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 14px 0 12px; }
+.seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; background: var(--surface); }
+.seg button { border: 0; background: transparent; padding: 6px 11px; cursor: pointer; font-size: 14px; }
+.seg button + button { border-left: 1px solid var(--rule); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+#q { flex: 1 1 180px; min-width: 150px; padding: 6px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); }
+.count { font-size: 13px; color: var(--muted); }
+
+.list { display: grid; gap: 10px; }
+.card { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 12px 14px; }
+.card .meta { font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.card .co { font-size: 16px; font-weight: 600; margin: 3px 0 4px; }
+.card .co .tk { font-weight: 500; color: var(--muted); font-size: 14px; margin-left: 6px; }
+.tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 99px; border: 1px solid currentColor; white-space: nowrap; }
+.t-up { color: var(--up); } .t-down { color: var(--down); } .t-flat { color: var(--flat); }
+.form { font-size: 12px; color: var(--muted); border: 1px solid var(--rule); border-radius: 4px; padding: 0 6px; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; font-size: 14px; margin-top: 4px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.up { color: var(--up); } .down { color: var(--down); }
+.est { color: var(--gold); }
+.sub { font-size: 12.5px; color: var(--muted); }
+details.more { margin-top: 6px; font-size: 13.5px; }
+details.more summary { cursor: pointer; color: var(--primary); }
+details.more ul { margin: 6px 0 0; padding-left: 1.1em; }
+details.more li { margin: 3px 0; }
+.quote { white-space: pre-wrap; background: var(--hover); border-radius: 6px; padding: 8px 10px; margin-top: 6px; font-size: 13px; max-height: 14em; overflow: auto; }
+.warn { color: var(--warn-ink); background: var(--warn-bg); border-radius: 4px; padding: 1px 6px; font-size: 12.5px; }
+.empty { padding: 34px 16px; text-align: center; color: var(--muted); background: var(--surface); border: 1px dashed var(--rule); border-radius: 8px; }
+
+.qgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
+.qcard h3 { margin: 0 0 2px; font-size: 16px; }
+.counts { display: flex; gap: 12px; flex-wrap: wrap; margin: 6px 0; font-size: 14px; }
+.counts b { font-variant-numeric: tabular-nums; }
+.moves { margin: 6px 0 0; padding: 0; list-style: none; font-size: 13.5px; }
+.moves li { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-top: 1px solid var(--rule); }
+.moves .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moves .v { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.btn2 { padding: 7px 13px; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); cursor: pointer; font-size: 14px; }
+.tablewrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; margin-top: 10px; }
+table { border-collapse: collapse; width: 100%; min-width: 720px; font-size: 13.5px; }
+th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-weight: 600; font-size: 12.5px; color: var(--muted); white-space: nowrap; position: sticky; top: 0; background: var(--surface); }
+td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.trend { display: flex; gap: 3px; align-items: flex-end; height: 26px; margin-top: 6px; }
+.trend span { flex: 1; background: var(--rule); border-radius: 2px 2px 0 0; min-height: 2px; }
+.trend span:last-child { background: var(--primary); }
+
+details.settings { margin-top: 30px; border-top: 1px solid var(--rule); padding-top: 14px; }
+details.settings summary { cursor: pointer; font-weight: 600; }
+.formgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-top: 14px; }
+.formgrid label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.formgrid input { padding: 8px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); color: var(--ink); }
+.formgrid .actions { display: flex; gap: 10px; align-items: end; }
+.help { font-size: 13px; color: var(--muted); max-width: 75ch; }
+footer { margin-top: 26px; font-size: 13px; color: var(--muted); max-width: 80ch; }
+footer p { margin: 6px 0; }
+@media (max-width: 900px) { .funds { grid-template-columns: repeat(4, 1fr); } }
+@media (max-width: 640px) {
+  h1 { font-size: 24px; }
+  .run { align-items: stretch; width: 100%; } #runBtn { width: 100%; } #status { text-align: left; }
+  .funds { grid-template-columns: repeat(3, 1fr); }
+  .fund { padding: 8px 10px 10px; min-height: 64px; } .fund .n { font-size: 20px; } .fund .name { font-size: 12px; }
+  .qgrid { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <div>
+      <h1>主权基金雷达</h1>
+      <p class="lede">追踪全球十大主权基金在美股的监管申报：谁新进超过 5%、谁加仓减仓、每个季度的持仓怎么变。</p>
+    </div>
+    <div class="run">
+      <button id="runBtn" type="button">抓取最新申报</button>
+      <div id="status" role="status" aria-live="polite"></div>
+    </div>
+  </header>
+
+  <div id="issues" class="notice" hidden></div>
+
+  <section class="funds" id="funds" aria-label="按基金筛选"></section>
+
+  <div class="tabs" role="tablist" id="tabs">
+    <button type="button" role="tab" data-tab="own" aria-selected="true">大股东公告 <span class="k">13D/13G</span></button>
+    <button type="button" role="tab" data-tab="ins" aria-selected="false">大股东买卖 <span class="k">Form 4</span></button>
+    <button type="button" role="tab" data-tab="q" aria-selected="false">季度持仓 <span class="k">13F</span></button>
+  </div>
+
+  <div class="filters" id="filters">
+    <div class="seg" id="daysSeg" role="group" aria-label="时间范围">
+      <button type="button" data-days="30" aria-pressed="false">近 30 天</button>
+      <button type="button" data-days="90" aria-pressed="true">近 90 天</button>
+      <button type="button" data-days="365" aria-pressed="false">近一年</button>
+      <button type="button" data-days="0" aria-pressed="false">全部</button>
+    </div>
+    <div class="seg" id="dirSeg" role="group" aria-label="方向">
+      <button type="button" data-dir="all" aria-pressed="true">全部</button>
+      <button type="button" data-dir="up" aria-pressed="false">买入方向</button>
+      <button type="button" data-dir="down" aria-pressed="false">卖出方向</button>
+    </div>
+    <input id="q" type="search" placeholder="搜索公司或代码，例如 LCID" aria-label="搜索">
+    <span class="count" id="count"></span>
+  </div>
+
+  <section id="view"></section>
+
+  <details class="settings" id="settings">
+    <summary>GitHub 设置</summary>
+    <p class="help">按钮通过 GitHub Actions 运行抓取脚本，需要一个只对本仓库有效的 Fine-grained token（权限：Actions 读写、Contents 只读）。令牌只保存在这台设备的浏览器里，不会写进仓库。</p>
+    <div class="formgrid">
+      <label>仓库所有者<input id="owner" autocomplete="off" placeholder="你的 GitHub 用户名"></label>
+      <label>仓库名<input id="repo" autocomplete="off" placeholder="swf-tracker"></label>
+      <label>分支<input id="branch" autocomplete="off" placeholder="main"></label>
+      <label>Token<input id="token" type="password" autocomplete="off" placeholder="github_pat_..."></label>
+      <div class="actions">
+        <button class="btn2" id="saveCfg" type="button">保存设置</button>
+        <button class="btn2" id="clearCfg" type="button">清除令牌</button>
+      </div>
+    </div>
+  </details>
+
+  <footer>
+    <p><b>三种申报是什么：</b>13D / 13G = 持股超过 5% 的大股东公告（13D 是有意影响公司的，13G 是被动投资者）。被动投资者越过 5% 后 5 个工作日内要报，是最及时的。Form 4 = 持股超过 10% 或派了董事的大股东，每次买卖 2 个工作日内要报。13F = 每季度末的全部美股持仓快照，季度结束后 45 天内才交，所以只能看趋势，不是实时成交。</p>
+    <p><b>估算金额：</b>13F 里的“估算交易额”= 股数变化 × 季末价（季末市值 ÷ 股数）；大股东公告里的估算 = 股数变化 × 名单里某家基金最近一期 13F 的季末价（相差不超过 200 天才用，否则不估）。都只是估算，不是真实成交价。</p>
+    <p><b>怎么认定是这家基金：</b>只按 SEC 给每个申报人的编号（CIK）匹配，不按名字猜。外管局投资公司、香港金管局在 SEC 上没有能核实的编号，所以不追。数据来自 SEC EDGAR 官方，程序自动读取，可能读错或漏，请以原文为准。本工具只做信息整理，不构成投资建议。</p>
+  </footer>
+</main>
+
+<script>
+(() => {
+  const WORKFLOW = "scrape.yml";
+  const RUN_STATUS = { queued: "排队中", pending: "排队中", waiting: "排队中", requested: "排队中", in_progress: "正在从 SEC 读取申报" };
+  const $ = (id) => document.getElementById(id);
+  const store = {
+    get(k) { try { return localStorage.getItem("swf_" + k) || ""; } catch { return ""; } },
+    set(k, v) { try { v ? localStorage.setItem("swf_" + k, v) : localStorage.removeItem("swf_" + k); } catch {} },
+  };
+  function detectRepo() {
+    const host = location.hostname;
+    if (!host.endsWith(".github.io")) return { owner: "", repo: "" };
+    const owner = host.split(".")[0];
+    const seg = location.pathname.split("/").filter(Boolean)[0] || "";
+    return { owner, repo: seg && !/\.html?$/i.test(seg) ? seg : host };
+  }
+  const auto = detectRepo();
+  const cfg = { owner: store.get("owner") || auto.owner, repo: store.get("repo") || auto.repo,
+                branch: store.get("branch") || "main", token: store.get("token") };
+  const state = { data: null, fund: null, tab: "own", days: 90, dir: "all", q: "", busy: false, qfull: {} };
+
+  // ---------- 小工具（所有外部数据都用 textContent 放进页面，不拼 HTML）
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const isNum = (v) => typeof v === "number" && isFinite(v);
+  const safeUrl = (u) => {          // 只放行 SEC 自己的网址
+    if (typeof u !== "string" || !/^https:\/\//i.test(u)) return "";
+    try { const h = new URL(u).hostname.toLowerCase(); return h === "www.sec.gov" || h === "sec.gov" ? u : ""; } catch { return ""; }
+  };
+  function el(tag, cls, content) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (content instanceof Node) n.append(content); else if (content != null) n.textContent = String(content);
+    return n;
+  }
+  function link(href, text) {
+    const url = safeUrl(href);
+    if (!url) return el("span", "", text);
+    const a = document.createElement("a"); a.href = url; a.target = "_blank"; a.rel = "noopener"; a.textContent = text; return a;
+  }
+  function big(v, signed = false) {                       // 1.2亿 / 345.6万
+    if (!isNum(v)) return "—";
+    const s = signed && v > 0 ? "+" : v < 0 ? "-" : "";
+    const a = Math.abs(v);
+    const f = (x, d) => x.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+    if (a >= 1e8) return s + f(a / 1e8, a >= 1e10 ? 0 : 2) + "亿";
+    if (a >= 1e4) return s + f(a / 1e4, a >= 1e6 ? 0 : 1) + "万";
+    return s + f(a, Number.isInteger(a) ? 0 : 2);
+  }
+  const usd = (v, signed = false) => (isNum(v) ? (v < 0 ? "-" : signed && v > 0 ? "+" : "") + "$" + big(Math.abs(v)) : "—");
+  const pct = (v) => (isNum(v) ? (Math.round(v * 100) / 100).toFixed(2) + "%" : "—");
+  const pp = (v) => (isNum(v) ? (v > 0 ? "+" : "") + (Math.round(v * 100) / 100).toFixed(2) + " 个百分点" : "");
+  function fmtDate(v) { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v || ""); return m ? `${m[1]}/${m[2]}/${m[3]}` : (v || "—"); }
+  function fmtStamp(iso) { return new Date(iso).toLocaleString("zh-CN", { hour12: false, timeZone: "Australia/Sydney" }) + "（悉尼时间）"; }
+  function daysAgo(iso) { const t = Date.parse((iso || "") + "T00:00:00Z"); return isFinite(t) ? (Date.now() - t) / 864e5 : 1e9; }
+  function setStatus(msg, isErr = false) { const s = $("status"); s.textContent = msg; s.classList.toggle("err", isErr); }
+  const fundName = (code) => { const f = (state.data && state.data.funds || []).find((x) => x.code === code); return f ? f.zh : (code || ""); };
+
+  // ---------- GitHub API
+  function api(path, opts = {}) {
+    const headers = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(opts.headers || {}) };
+    if (cfg.token) headers.Authorization = "Bearer " + cfg.token;
+    return fetch(`https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}${path}`, { ...opts, headers });
+  }
+  const FIX_TOKEN = "到 GitHub 头像 → Settings → Developer settings → Fine-grained tokens，点开这个令牌 → Edit："
+    + "Repository access 要勾选本仓库，Permissions 里 Actions 设为 Read and write、Contents 设为 Read-only，再点 Update。";
+  async function apiError(res, action) {
+    let msg = "";
+    try { msg = String(((await res.clone().json()) || {}).message || ""); } catch {}
+    const limited = res.headers.get("x-ratelimit-remaining") === "0" || /rate limit/i.test(msg);
+    if (res.status === 401) return `${action}失败：令牌无效或已过期，请在下方 GitHub 设置里换一个。`;
+    if ((res.status === 403 || res.status === 429) && limited) return `${action}失败：GitHub 的请求次数暂时用完了，过半小时左右再试。`;
+    if (res.status === 403) return `${action}失败：令牌没有本仓库的 Actions 读写权限。${FIX_TOKEN}`;
+    if (res.status === 404 && cfg.token) return `${action}失败：GitHub 说找不到（${cfg.owner}/${cfg.repo}）。可能是仓库名填错，或者令牌没有勾选这个仓库。${FIX_TOKEN}`;
+    if (res.status === 404) return `${action}失败：找不到仓库或数据文件，请检查仓库所有者和仓库名。`;
+    if (res.status === 422) return `${action}失败：分支“${cfg.branch}”不对，或工作流没有开启手动触发。`;
+    return `${action}失败：GitHub 返回 ${res.status}。`;
+  }
+  async function getJson(rel) {          // 优先 GitHub API（最新、可选分支），失败再读 Pages 上的文件
+    let apiErr = "";
+    if (cfg.owner && cfg.repo) {
+      try {
+        const res = await api(`/contents/${rel}?ref=${encodeURIComponent(cfg.branch)}&t=${Date.now()}`,
+          { headers: { Accept: "application/vnd.github.raw+json" }, cache: "no-store" });
+        if (res.ok) return { data: await res.json() };
+        apiErr = await apiError(res, "读取数据");
+      } catch (e) { apiErr = "读取数据失败：" + (e.message || "网络出错"); }
+    }
+    const res = await fetch(`${rel}?t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(apiErr || `读取 ${rel} 失败（${res.status}）。`);
+    return { data: await res.json(), warn: apiErr };
+  }
+  async function loadData({ quiet = false } = {}) {
+    try {
+      const { data, warn } = await getJson("data/view.json");
+      if (!data || !Array.isArray(data.events) || !Array.isArray(data.funds)) throw new Error("数据文件格式不对。");
+      state.data = data; state.qfull = {};
+      render();
+      if (!quiet) showFreshness(warn && cfg.token ? warn + "（下面显示的是网页上的缓存数据）" : "");
+      return true;
+    } catch (e) {
+      if (!quiet) setStatus(location.protocol === "file:" ? "直接打开本地文件读不到数据，请用 GitHub Pages 的地址访问。"
+        : (/404/.test(e.message) && !state.data ? "还没有数据，点“抓取最新申报”开始第一次抓取（第一次要补两年历史，大约 5–15 分钟）。" : e.message), true);
+      render();
+      return false;
+    }
+  }
+  function showFreshness(warn) {
+    const d = state.data;
+    if (warn) return setStatus(warn, true);
+    if (d && d.last_success_at) return setStatus("数据更新于 " + fmtStamp(d.last_success_at));
+    setStatus("还没有成功抓取过，点“抓取最新申报”。");
+  }
+
+  // ---------- 触发抓取（只看自己这个分支的运行）
+  const runsPath = (n) => `/actions/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=${n}&branch=${encodeURIComponent(cfg.branch)}`;
+  async function latestRunId() {
+    const r = await api(runsPath(1), { cache: "no-store" });
+    if (!r.ok) throw new Error(await apiError(r, "查询运行记录"));
+    const runs = (await r.json()).workflow_runs || [];
+    return runs.length ? runs[0].id : 0;
+  }
+  async function runScrape() {
+    if (state.busy) return;
+    if (!cfg.owner || !cfg.repo || !cfg.token) {
+      $("settings").open = true;
+      setStatus("先在下方 GitHub 设置里填好仓库和 Token，再点抓取。", true);
+      $(cfg.owner ? (cfg.repo ? "token" : "repo") : "owner").focus();
+      return;
+    }
+    const btn = $("runBtn");
+    state.busy = true; btn.disabled = true; btn.textContent = "抓取中…";
+    const started = Date.now();
+    try {
+      setStatus("正在请求 GitHub 启动抓取…");
+      const before = await latestRunId();
+      const res = await api(`/actions/workflows/${WORKFLOW}/dispatches`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: cfg.branch }) });
+      if (res.status !== 204) return setStatus(await apiError(res, "启动抓取"), true);
+      let misses = 0, last = false;
+      while (!last) {
+        await sleep(Date.now() - started < 30000 ? 4000 : 8000);
+        last = Date.now() - started >= 30 * 60 * 1000;
+        let r = null;
+        try { r = await api(runsPath(5), { cache: "no-store" }); } catch {}
+        if (!r || r.status >= 500) {
+          if (++misses >= 6) return setStatus("连续几次问不到进度（网络不稳）。抓取多半还在 GitHub 上跑，过几分钟刷新页面看结果。", true);
+          continue;
+        }
+        if (!r.ok) return setStatus(await apiError(r, "查询进度"), true);
+        misses = 0;
+        const runs = (await r.json()).workflow_runs || [];
+        const run = runs.filter((x) => x.id > before).sort((a, b) => a.id - b.id)[0];
+        const secs = Math.round((Date.now() - started) / 1000);
+        if (!run) { setStatus(`已提交，等待 GitHub 分配机器…（${secs} 秒）`); continue; }
+        if (run.status !== "completed") { setStatus(`${RUN_STATUS[run.status] || "运行中"}…（${secs} 秒）`); continue; }
+        await sleep(2000);
+        if (!(await loadData({ quiet: true }))) return setStatus("抓取已经完成，但读取结果失败，请稍后刷新页面。", true);
+        const lr = state.data && state.data.last_run;
+        if (run.conclusion === "success") {
+          const n = lr && isNum(lr.new) ? lr.new : 0;
+          if (lr && lr.errors && lr.errors.length) setStatus(`抓取完成，新读 ${n} 份；有 ${lr.errors.length} 个提醒（见上方黄框）。`, true);
+          else setStatus(`抓取完成，新读 ${n} 份申报。数据更新于 ${fmtStamp(state.data.last_success_at || state.data.updated_at)}`);
+        } else {
+          const why = lr && lr.ok === false && lr.errors && lr.errors[0] ? lr.errors[0] : `运行结果为 ${run.conclusion}`;
+          setStatus(`抓取没有成功：${why}。日志：${run.html_url}`, true);
+        }
+        return;
+      }
+      setStatus("等了 30 分钟还没完成，请到 GitHub 的 Actions 页面查看。", true);
+    } catch (e) {
+      setStatus(e.message || "网络出错，请稍后再试。", true);
+    } finally {
+      state.busy = false; btn.disabled = false; btn.textContent = "抓取最新申报";
+    }
+  }
+
+  // ---------- 画面
+  function renderIssues() {
+    const box = $("issues"); box.replaceChildren();
+    const lr = state.data && state.data.last_run;
+    const errs = (lr && Array.isArray(lr.errors) ? lr.errors : []).map(String);
+    const gave = (lr && Array.isArray(lr.gave_up) ? lr.gave_up : []).map(String);
+    if (!errs.length && !gave.length) { box.hidden = true; return; }
+    box.hidden = false;
+    box.append(el("b", "", "上次抓取的提醒"));
+    const ul = el("ul");
+    errs.forEach((e) => ul.append(el("li", "", e)));
+    if (gave.length) ul.append(el("li", "", `有 ${gave.length} 份申报试了 3 次都读不出来（比如 ${gave[0]}），已跳过。`));
+    box.append(ul);
+  }
+  function renderFunds() {
+    const box = $("funds"); box.replaceChildren();
+    const d = state.data;
+    const funds = d ? d.funds : [];
+    const all = el("button", "fund"); all.type = "button";
+    all.setAttribute("aria-pressed", String(!state.fund));
+    const total = !d ? "—" : state.tab === "ins" ? d.insider.length : state.tab === "q" ? funds.filter((f) => f.q).length : d.events.length;
+    all.append(el("span", "n", String(total)), el("span", "name", state.tab === "q" ? "有 13F 的基金" : "全部基金"));
+    all.addEventListener("click", () => { state.fund = null; render(); });
+    box.append(all);
+    funds.forEach((f) => {
+      const b = el("button", "fund" + (f.tracked ? "" : " off")); b.type = "button";
+      b.setAttribute("aria-pressed", String(state.fund === f.code));
+      const n = state.tab === "ins" ? f.n4 : state.tab === "q" ? (f.q ? f.q.positions : 0) : f.n13;
+      b.append(el("span", "n", f.tracked ? String(isNum(n) ? n : 0) : "—"), el("span", "name", f.zh || f.code));
+      b.title = f.tracked ? (f.note || f.en || "") : (f.note || "SEC 上没有可核实的编号，不追");
+      b.addEventListener("click", () => { state.fund = state.fund === f.code ? null : f.code; render(); });
+      box.append(b);
+    });
+  }
+  function passFilters(r, dirKey) {
+    if (state.fund && r.fund !== state.fund) return false;
+    if (state.days && daysAgo(r.fd) > state.days) return false;
+    if (state.dir !== "all") {
+      const up = r[dirKey] === "UP" || r[dirKey] === "NEW", down = r[dirKey] === "DOWN" || r[dirKey] === "BELOW5";
+      if (state.dir === "up" ? !up : !down) return false;
+    }
+    const q = state.q.trim().toLowerCase();
+    if (q) {
+      const i = r.issuer || {};
+      const hay = [i.name, i.ticker, i.cusip, fundName(r.fund)].filter(Boolean).join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  }
+  function headLine(r, formText) {
+    const meta = el("div", "meta");
+    meta.append(el("span", "", fmtDate(r.fd) + " 申报"), el("span", "", "·"), el("span", "", fundName(r.fund)), el("span", "form", formText));
+    const co = el("div", "co", (r.issuer && r.issuer.name) || "（公司名没读出）");
+    if (r.issuer && r.issuer.ticker) co.append(el("span", "tk", r.issuer.ticker));
+    return [meta, co];
+  }
+  function fact(dl, k, v) { dl.append(el("dt", "", k)); dl.append(v instanceof Node ? (() => { const dd = el("dd"); dd.append(v); return dd; })() : el("dd", "", v)); }
+  const RULE_ZH = { "Rule 13d-1(b)": "合格机构投资者（季度申报）", "Rule 13d-1(c)": "被动投资者（越过5%后5个工作日内）", "Rule 13d-1(d)": "豁免投资者" };
+
+  function ownCard(r) {
+    const c = el("article", "card");
+    const [meta, co] = headLine(r, (r.form || "") + (r.kind === "13D" ? "（有意影响公司）" : ""));
+    const tone = r.tone === "up" ? "t-up" : r.tone === "down" ? "t-down" : "t-flat";
+    co.append(document.createTextNode(" "), el("span", "tag " + tone, r.dir_zh || "—"));
+    c.append(meta, co);
+    const dl = el("dl", "facts");
+    const p = r.prev || {};
+    const pctNode = el("span");
+    if (r.prev && isNum(p.pct)) pctNode.append(document.createTextNode(pct(p.pct) + " → "));
+    pctNode.append(el("b", r.tone === "up" ? "up" : r.tone === "down" ? "down" : "", pct(r.pct)));
+    if (isNum(r.d_pct) && r.d_pct) pctNode.append(el("span", "sub", "  " + pp(r.d_pct)));
+    fact(dl, "持股比例", pctNode);
+    let sh = (r.prev && isNum(p.shares) ? big(p.shares) + " → " : "") + big(r.shares) + " 股";
+    if (isNum(r.d_shares) && r.d_shares) sh += `（${big(r.d_shares, true)}）`;
+    fact(dl, "持股数", sh);
+    if (r.est && isNum(r.est.usd)) {
+      const e = el("span", "est", (r.est.whole ? "持仓市值约 " : "约 ") + usd(r.est.usd, !r.est.whole));
+      e.append(el("span", "sub", `  按 $${r.est.px} 估（${r.est.src} 的 13F，${fmtDate(r.est.period)} 季末价）`));
+      fact(dl, r.est.whole ? "估算" : "估算金额", e);
+    }
+    fact(dl, "事件日", fmtDate(r.event_date) + (r.prev ? `；上一份 ${fmtDate(p.fd)}（${p.form || ""}）` : ""));
+    c.append(dl);
+    if (r.missing) c.append(el("div", "warn", "旧式文本申报，数字没读出来，请点原文看。"));
+    const more = el("details", "more"); more.append(el("summary", "", "详情和原文"));
+    const ul = el("ul");
+    if (r.rule) ul.append(el("li", "", "申报身份：" + (RULE_ZH[r.rule] || r.rule)));
+    if (r.issuer && r.issuer.cusip) ul.append(el("li", "", "CUSIP：" + r.issuer.cusip));
+    (r.persons || []).forEach((x) => ul.append(el("li", "", `申报人：${x.name || "—"}　${big(x.shares)} 股　${pct(x.pct)}`)));
+    if (r.persons && r.persons.length > 1) ul.append(el("li", "sub", "联合申报（母基金和子公司一起报）：上面的变化按持股最多的那一行算，不是相加。"));
+    if (!r.structured) ul.append(el("li", "sub", "这是 2024 年 12 月以前的旧式文本申报，数字是程序从文字里认出来的，可能认错。"));
+    const li = el("li"); li.append(link(r.index_url, "SEC 申报页"), document.createTextNode("　"), link(r.doc_url, "原文"));
+    ul.append(li);
+    more.append(ul);
+    if (r.purpose) { more.append(el("div", "sub", "13D 第 4 项（交易目的，原文）：")); more.append(el("div", "quote", r.purpose)); }
+    c.append(more);
+    return c;
+  }
+  const F4_AD = { A: "买入/取得", D: "卖出/处置" };
+  function insCard(r) {
+    const c = el("article", "card");
+    const [meta, co] = headLine(r, "Form " + (r.form || "4"));
+    const dirZh = r.dir === "UP" ? "净买入" : r.dir === "DOWN" ? "净卖出" : "没有净变化";
+    co.append(document.createTextNode(" "), el("span", "tag " + (r.dir === "UP" ? "t-up" : r.dir === "DOWN" ? "t-down" : "t-flat"), dirZh));
+    c.append(meta, co);
+    const dl = el("dl", "facts");
+    fact(dl, "交易日", fmtDate(r.date));
+    fact(dl, "净股数", big(r.net_shares, true) + " 股");
+    if (isNum(r.net_usd)) fact(dl, "净金额", el("span", "est", usd(r.net_usd, true)));
+    if (isNum(r.after)) fact(dl, "交易后持股", big(r.after) + " 股");
+    fact(dl, "交易类型", (r.codes || []).map((x) => `${x.zh}（${x.c}）`).join("、") || "—");
+    c.append(dl);
+    const more = el("details", "more"); more.append(el("summary", "", `逐笔明细（${(r.txs || []).length} 笔）`));
+    const ul = el("ul");
+    (r.txs || []).forEach((t) => ul.append(el("li", "", `${fmtDate(t.date)}　${F4_AD[t.ad] || t.ad || ""} ${big(t.shares)} 股` + (isNum(t.price) ? ` @ $${t.price}` : "（无价格）") + (isNum(t.after) ? `　之后 ${big(t.after)} 股` : ""))));
+    const li = el("li"); li.append(link(r.index_url, "SEC 申报页")); ul.append(li);
+    more.append(ul); c.append(more);
+    return c;
+  }
+  const CT = { NEW: ["新建仓", "t-up"], ADD: ["加仓", "t-up"], TRIM: ["减仓", "t-down"], EXIT: ["清仓", "t-down"] };
+  function qCard(f) {
+    const q = f.q;
+    const c = el("article", "card qcard");
+    c.append(el("h3", "", f.zh || f.code));
+    if (!q) { c.append(el("div", "sub", f.tracked ? "这家基金不交 13F（或还没抓到）。看“大股东公告”页。" : (f.note || "不追"))); return c; }
+    c.append(el("div", "sub", `${fmtDate(q.period)} 季末` + (q.prev ? `，对比 ${fmtDate(q.prev)}` : "（只有一期，还不能对比）")));
+    const dl = el("dl", "facts");
+    fact(dl, "美股持仓市值", usd(q.value));
+    fact(dl, "持股数量", `${q.positions} 只`);
+    if (q.prev) fact(dl, "估算买入 / 卖出", `${usd(q.buy)} / ${usd(q.sell)}`);
+    c.append(dl);
+    if (Array.isArray(q.trend) && q.trend.length > 1) {
+      const mx = Math.max(...q.trend.map((t) => t.value || 0)) || 1;
+      const tr = el("div", "trend"); tr.title = "最近几个季度的持仓市值";
+      q.trend.forEach((t) => { const s = el("span"); s.style.height = Math.max(4, Math.round((t.value || 0) / mx * 100)) + "%"; s.title = `${fmtDate(t.period)}：${usd(t.value)}`; tr.append(s); });
+      c.append(tr);
+    }
+    if (q.prev) {
+      const cs = el("div", "counts");
+      ["NEW", "ADD", "TRIM", "EXIT"].forEach((k) => { const s = el("span", CT[k][1]); s.append(document.createTextNode(CT[k][0] + " "), el("b", "", String((q.counts || {})[k] || 0))); cs.append(s); });
+      c.append(cs);
+      const ul = el("ul", "moves");
+      (q.top || []).slice(0, 6).forEach((m) => {
+        const li = el("li");
+        li.append(el("span", "nm", `${CT[m.t] ? CT[m.t][0] : m.t}　${m.name}`), el("span", "v " + (m.est > 0 ? "up" : "down"), usd(m.est, true)));
+        ul.append(li);
+      });
+      c.append(ul);
+    }
+    const btn = el("button", "btn2", "看全部变化和持仓"); btn.type = "button"; btn.style.marginTop = "8px";
+    btn.addEventListener("click", () => { state.fund = f.code; render(); });
+    c.append(btn);
+    return c;
+  }
+  async function qDetail(box, f) {
+    box.append(qCard(f));
+    if (!f.q) return;
+    let full = state.qfull[f.code];
+    if (!full) {
+      const wait = el("div", "sub", "正在读取全部明细…"); box.append(wait);
+      try { full = (await getJson(`data/q/${encodeURIComponent(f.code)}.json`)).data; state.qfull[f.code] = full; }
+      catch (e) { wait.textContent = e.message; return; }
+      wait.remove();
+      if (state.tab !== "q" || state.fund !== f.code) return;
+    }
+    const q = state.q.trim().toLowerCase();
+    const rows = (full.rows || []).filter((r) => {
+      if (state.dir === "up" && !(r.t === "NEW" || r.t === "ADD")) return false;
+      if (state.dir === "down" && !(r.t === "TRIM" || r.t === "EXIT")) return false;
+      return !q || String(r.name || "").toLowerCase().includes(q) || String(r.cusip || "").toLowerCase().includes(q);
+    });
+    $("count").textContent = `${rows.length} 只有变化`;
+    const wrap = el("div", "tablewrap"); const t = el("table"); const th = el("thead"); const hr = el("tr");
+    ["公司", "变化", "上季股数", "本季股数", "股数变化", "本季市值", "占组合", "估算交易额"].forEach((h, i) => { const x = el("th", i >= 2 ? "num" : "", h); hr.append(x); });
+    th.append(hr); t.append(th);
+    const tb = el("tbody");
+    rows.slice(0, 600).forEach((r) => {
+      const tr = el("tr");
+      tr.append(el("td", "", r.name + (r.pc ? `（${r.pc === "CALL" ? "看涨期权" : "看跌期权"}）` : "")));
+      tr.append(el("td", "", el("span", "tag " + (CT[r.t] ? CT[r.t][1] : ""), (CT[r.t] || [r.t])[0])));
+      tr.append(el("td", "num", big(r.prev)), el("td", "num", big(r.curr)),
+                el("td", "num", big(r.d, true) + (isNum(r.pct) ? `（${r.pct > 0 ? "+" : ""}${r.pct}%）` : "")),
+                el("td", "num", usd(r.value)), el("td", "num", isNum(r.w) ? r.w.toFixed(2) + "%" : "—"),
+                el("td", "num " + (r.est > 0 ? "up" : "down"), usd(r.est, true)));
+      tb.append(tr);
+    });
+    if (!rows.length) { const tr = el("tr"); const td = el("td", "", "没有符合条件的变化"); td.colSpan = 8; tr.append(td); tb.append(tr); }
+    t.append(tb); wrap.append(t); box.append(wrap);
+    if (rows.length > 600) box.append(el("div", "sub", `只显示估算金额最大的 600 只（共 ${rows.length} 只）。`));
+    box.append(el("div", "sub", "13F 只列美股、ADR 和部分期权；期权的“市值”是对应股票的市值，不是期权本身的价值。"));
+  }
+  function render() {
+    renderIssues();
+    renderFunds();
+    document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === state.tab)));
+    $("daysSeg").hidden = state.tab === "q";
+    const box = $("view"); box.replaceChildren();
+    const d = state.data;
+    if (!d) { box.append(el("div", "empty", "还没有数据。")); $("count").textContent = ""; return; }
+    if (state.tab === "q") {
+      const funds = d.funds.filter((f) => f.tracked);
+      if (state.fund) { const f = d.funds.find((x) => x.code === state.fund); if (f) { qDetail(box, f); return; } }
+      $("count").textContent = "";
+      const g = el("div", "qgrid"); funds.forEach((f) => g.append(qCard(f))); box.append(g);
+      return;
+    }
+    const rows = (state.tab === "own" ? d.events : d.insider).filter((r) => passFilters(r, "dir"));
+    $("count").textContent = `${rows.length} 条`;
+    const list = el("div", "list");
+    rows.slice(0, 300).forEach((r) => list.append(state.tab === "own" ? ownCard(r) : insCard(r)));
+    if (!rows.length) list.append(el("div", "empty", state.days ? "这段时间没有符合条件的申报。试试把时间范围放宽到“全部”。" : "没有符合条件的申报。"));
+    box.append(list);
+  }
+
+  // ---------- 事件
+  function bindSeg(id, attr, key, parse = (x) => x) {
+    $(id).addEventListener("click", (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      state[key] = parse(b.dataset[attr]);
+      $(id).querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+      render();
+    });
+  }
+  bindSeg("daysSeg", "days", "days", Number);
+  bindSeg("dirSeg", "dir", "dir");
+  $("tabs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; state.tab = b.dataset.tab; render(); });
+  $("q").addEventListener("input", (e) => { state.q = e.target.value; render(); });
+  $("runBtn").addEventListener("click", runScrape);
+  $("owner").value = cfg.owner; $("repo").value = cfg.repo; $("branch").value = cfg.branch; $("token").value = cfg.token;
+  $("saveCfg").addEventListener("click", () => {
+    cfg.owner = $("owner").value.trim(); cfg.repo = $("repo").value.trim();
+    cfg.branch = $("branch").value.trim() || "main"; cfg.token = $("token").value.trim();
+    ["owner", "repo", "branch", "token"].forEach((k) => store.set(k, cfg[k]));
+    setStatus("设置已保存。"); loadData();
+  });
+  $("clearCfg").addEventListener("click", () => { cfg.token = ""; store.set("token", ""); $("token").value = ""; setStatus("令牌已从这台设备清除。"); });
+  render();
+  loadData();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,309 @@
+"""用全部存储重新算网页要显示的东西（每次运行都从头算，不依赖处理顺序）。
+
+  * 13D / 13G：同一基金、同一家公司，按事件日排好，和上一份比 → 新进 / 增持 / 减持 / 降到 5% 以下 / 被动变化
+  * Form 4：每份申报的买卖合计
+  * 13F：每家基金最近两期“最终有效”的持仓对比 → 新建 / 加仓 / 减仓 / 清仓，估算交易额
+  * 估算金额：Δ股数 × 参考价。参考价 = 名单里任何一家基金 13F 里这只股票的季末价（市值 ÷ 股数），
+    取离事件日最近、相差不超过 200 天的那一期；没有就不估（宁缺毋错）。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import math
+
+import store
+
+DIR_ZH = {
+    "NEW": "新进（首次超过5%）", "UP": "增持", "DOWN": "减持", "BELOW5": "降到5%以下（不再是大股东）",
+    "PASSIVE": "股数没变，比例变了（公司股本变化）", "SAME": "持股不变（例行更新）", "UNKNOWN": "看不出方向（缺上一份）",
+}
+TONE = {"NEW": "up", "UP": "up", "DOWN": "down", "BELOW5": "down"}
+F4_CODES = {
+    "P": "市场买入", "S": "市场卖出", "A": "获授/奖励", "M": "期权行权", "X": "期权行权", "C": "转换",
+    "F": "扣股缴税", "G": "赠与", "D": "退回给公司", "J": "其他", "I": "酌情交易", "W": "继承", "Z": "信托",
+}
+PRICE_WINDOW_DAYS = 200
+CHANGE_TYPES = ("NEW", "ADD", "TRIM", "EXIT")
+CT_ZH = {"NEW": "新建仓", "ADD": "加仓", "TRIM": "减仓", "EXIT": "清仓"}
+
+
+def _f(x):
+    """只接受有限、合理大小的数字（坏数据当作没有）。"""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return None
+    return x if (math.isfinite(x) and abs(x) <= 1e15) else None
+
+
+def _d(s):
+    try:
+        return dt.date.fromisoformat(str(s)[:10]) if s else None
+    except ValueError:
+        return None
+
+
+def _s(x, n=200):
+    return str(x)[:n] if isinstance(x, str) and x else None
+
+
+# ======================= 13F =======================
+def effective(filings: dict) -> dict[str, dict]:
+    """{period: {(cusip, put_call): [name, shares, value]}}。
+
+    每一期：最晚交的原件 / RESTATEMENT 为底，加上它之后交的 NEW HOLDINGS 修正。只算股票（SH）。
+    """
+    by_p: dict[str, list] = {}
+    for acc, f in (filings or {}).items():
+        if not isinstance(f, dict) or not _d(f.get("period")):
+            continue
+        by_p.setdefault(f["period"], []).append((str(f.get("fd") or ""), str(acc), f))
+    out = {}
+    for period, lst in by_p.items():
+        lst.sort(key=lambda t: (t[0], t[1]))
+        kinds = ["add" if str(f.get("amend_type") or "").upper().startswith("NEW") else "base" for _, _, f in lst]
+        base = max((i for i, k in enumerate(kinds) if k == "base"), default=None)
+        if base is None:
+            continue
+        use = [lst[i][2] for i in range(base, len(lst)) if i == base or kinds[i] == "add"]
+        h: dict = {}
+        for f in use:
+            for ln in f.get("lines") or []:
+                if not isinstance(ln, list) or len(ln) != 7:
+                    continue
+                cusip, name, _cls, pc, st, sh, val = ln
+                sh, val = _f(sh), _f(val)
+                if st != "SH" or sh is None or val is None or not isinstance(cusip, str):
+                    continue
+                k = (cusip, pc if pc in ("PUT", "CALL") else "")
+                cur = h.setdefault(k, [str(name or ""), 0.0, 0.0])
+                cur[1] += sh
+                cur[2] += val
+        out[period] = h
+    return out
+
+
+def diff(prev: dict, curr: dict) -> list[dict]:
+    total = sum(v[2] for k, v in curr.items() if k[1] == "")
+    rows = []
+    for k in set(prev) | set(curr):
+        np_, sp, vp = prev.get(k, ["", 0.0, 0.0])
+        nc, sc, vc = curr.get(k, ["", 0.0, 0.0])
+        d = sc - sp
+        if sp == 0 and sc > 0:
+            t = "NEW"
+        elif sc == 0 and sp > 0:
+            t = "EXIT"
+        elif d > 0:
+            t = "ADD"
+        elif d < 0:
+            t = "TRIM"
+        else:
+            continue
+        px = (vc / sc) if sc else ((vp / sp) if sp else None)
+        rows.append({
+            "cusip": k[0], "pc": k[1], "name": nc or np_, "t": t, "prev": sp, "curr": sc, "d": d,
+            "pct": round(d / sp * 100, 1) if sp else None, "value": vc,
+            "px": round(px, 4) if px else None, "est": round(d * px) if px else None,
+            "w": round(vc / total * 100, 3) if (total and k[1] == "") else None,
+        })
+    rows.sort(key=lambda r: abs(r["est"] or 0), reverse=True)
+    return rows
+
+
+def price_index(h13f: dict) -> dict[str, list[tuple[dt.date, float, str]]]:
+    """CUSIP → [(季末日, 季末价, 来自哪家基金)]，来自所有基金的 13F。"""
+    idx: dict[str, list] = {}
+    for code, h in h13f.items():
+        for period, hold in effective((h or {}).get("filings") or {}).items():
+            pd = _d(period)
+            for (cusip, pc), (_, sh, val) in hold.items():
+                if pc == "" and sh > 0 and val > 0:
+                    idx.setdefault(cusip, []).append((pd, val / sh, code))
+    return idx
+
+
+def ref_price(idx, cusip, when: dt.date | None):
+    if not cusip or not when or cusip not in idx:
+        return None
+    best = min(idx[cusip], key=lambda t: abs((t[0] - when).days))
+    return best if abs((best[0] - when).days) <= PRICE_WINDOW_DAYS else None
+
+
+def quarter_views(funds_cfg, h13f) -> tuple[dict, dict]:
+    summary, full = {}, {}
+    for f in funds_cfg:
+        code = f["code"]
+        eff = effective(((h13f.get(code) or {}).get("filings")) or {})
+        periods = sorted(eff)
+        if not periods:
+            continue
+        trend = [{"period": p, "value": round(sum(v[2] for k, v in eff[p].items() if k[1] == "")),
+                  "positions": sum(1 for k in eff[p] if k[1] == "")} for p in periods]
+        latest = periods[-1]
+        s = {"period": latest, "prev": None, "value": trend[-1]["value"], "positions": trend[-1]["positions"],
+             "trend": trend[-6:], "counts": {}, "top": []}
+        rows = []
+        if len(periods) >= 2:
+            prev = periods[-2]
+            rows = diff(eff[prev], eff[latest])
+            s["prev"] = prev
+            s["counts"] = {t: sum(1 for r in rows if r["t"] == t and r["pc"] == "") for t in CHANGE_TYPES}
+            s["buy"] = round(sum(r["est"] for r in rows if r["pc"] == "" and (r["est"] or 0) > 0))
+            s["sell"] = round(-sum(r["est"] for r in rows if r["pc"] == "" and (r["est"] or 0) < 0))
+            s["top"] = [r for r in rows if r["pc"] == ""][:12]
+        summary[code] = s
+        full[code] = {"fund": code, "period": latest, "prev": s["prev"], "rows": rows,
+                      "holdings": sorted(({"cusip": k[0], "pc": k[1], "name": v[0], "shares": v[1], "value": v[2]}
+                                          for k, v in eff[latest].items()), key=lambda r: -r["value"])}
+    return summary, full
+
+
+# ======================= 13D / 13G =======================
+def main_person(e):
+    ps = [p for p in e.get("persons") or [] if isinstance(p, dict)]
+    ps = [p for p in ps if _f(p.get("shares")) is not None or _f(p.get("pct")) is not None] or ps
+    if not ps:
+        return None
+    return max(ps, key=lambda p: (_f(p.get("shares")) or 0, _f(p.get("pct")) or 0))
+
+
+def classify(sh, pct, psh, ppct, amend):
+    d_sh = (sh - psh) if (sh is not None and psh is not None) else None
+    d_pct = round(pct - ppct, 4) if (pct is not None and ppct is not None) else None
+    if pct is not None and pct < 5 and (ppct is None or ppct >= 5):
+        return "BELOW5", d_sh, d_pct
+    if psh is None and ppct is None:
+        return ("UNKNOWN" if amend else "NEW"), None, None
+    if d_sh is not None:
+        if d_sh > 0:
+            return "UP", d_sh, d_pct
+        if d_sh < 0:
+            return "DOWN", d_sh, d_pct
+        if d_pct:
+            return "PASSIVE", d_sh, d_pct
+        return "SAME", d_sh, d_pct
+    if d_pct is None:
+        return "UNKNOWN", d_sh, d_pct
+    return ("UP" if d_pct > 0 else "DOWN" if d_pct < 0 else "SAME"), d_sh, d_pct
+
+
+def ownership_rows(events: dict, tickers: dict, pidx, fund_names: dict) -> list[dict]:
+    # 同一家公司：有的申报写了公司编号（CIK），有的旧式申报只读出证券代码（CUSIP）。
+    # 先从“两样都有”的申报里学到 CUSIP→CIK 的对应，再统一用 CIK 当键，这样新旧申报能接上。
+    cusip_cik = {}
+    for e in events.values():
+        iss = e.get("issuer") if isinstance(e, dict) and isinstance(e.get("issuer"), dict) else {}
+        if iss.get("cik") and iss.get("cusip"):
+            cusip_cik.setdefault(iss["cusip"], iss["cik"])
+    items = []
+    for acc, e in events.items():
+        if not isinstance(e, dict) or e.get("kind") not in ("13D", "13G"):
+            continue
+        iss = e.get("issuer") if isinstance(e.get("issuer"), dict) else {}
+        key = (e.get("fund"), iss.get("cik") or cusip_cik.get(iss.get("cusip")) or iss.get("cusip") or f"acc:{acc}")
+        when = _d(e.get("event_date")) or _d(e.get("fd"))
+        items.append((key, when or dt.date.min, str(e.get("fd") or ""), acc, e, iss))
+    items.sort(key=lambda t: (str(t[0]), t[1], t[2], t[3]))
+    rows, last = [], {}
+    for key, when, fd, acc, e, iss in items:
+        mp = main_person(e) or {}
+        sh, pct = _f(mp.get("shares")), _f(mp.get("pct"))
+        prev = last.get(key)
+        psh, ppct = (prev["shares"], prev["pct"]) if prev else (None, None)
+        dirn, d_sh, d_pct = classify(sh, pct, psh, ppct, bool(e.get("amend")))
+        cusip = iss.get("cusip")
+        est = None
+        rp = ref_price(pidx, cusip, when if when != dt.date.min else None)
+        if rp:
+            p_date, px, src = rp
+            base = d_sh if d_sh is not None else (sh if dirn == "NEW" else None)
+            if base is not None and base != 0:
+                est = {"usd": round(base * px), "px": round(px, 4), "period": p_date.isoformat(),
+                       "src": fund_names.get(src, src), "whole": d_sh is None}
+        rows.append({
+            "acc": acc, "fund": e.get("fund"), "kind": e.get("kind"), "form": _s(e.get("form"), 30),
+            "amend": bool(e.get("amend")), "fd": fd, "event_date": _s(e.get("event_date"), 10),
+            "issuer": {"name": _s(iss.get("name"), 120), "cik": _s(iss.get("cik"), 10), "cusip": _s(cusip, 9),
+                       "ticker": tickers.get(iss.get("cik") or "", None)},
+            "shares": sh, "pct": pct,
+            "prev": {"shares": psh, "pct": ppct, "fd": prev["fd"], "form": prev["form"]} if prev else None,
+            "d_shares": d_sh, "d_pct": d_pct, "dir": dirn, "dir_zh": DIR_ZH[dirn], "tone": TONE.get(dirn, ""),
+            "est": est, "rule": _s(e.get("rule"), 40), "structured": bool(e.get("structured")),
+            "missing": sh is None and pct is None,
+            "persons": [{"name": _s(p.get("name"), 120), "shares": _f(p.get("shares")), "pct": _f(p.get("pct"))}
+                        for p in (e.get("persons") or [])[:8] if isinstance(p, dict)],
+            "purpose": _s(e.get("text"), 1500) if e.get("kind") == "13D" and e.get("structured") else None,
+            "index_url": _s(e.get("index_url"), 300), "doc_url": _s(e.get("doc_url"), 300),
+        })
+        if sh is not None or pct is not None:
+            last[key] = {"shares": sh, "pct": pct, "fd": fd, "form": e.get("form")}
+    rows.sort(key=lambda r: (r["fd"], r["acc"]), reverse=True)
+    return rows
+
+
+def insider_rows(events: dict, tickers: dict) -> list[dict]:
+    rows = []
+    for acc, e in events.items():
+        if not isinstance(e, dict) or e.get("kind") != "F4":
+            continue
+        txs = [t for t in e.get("txs") or [] if isinstance(t, dict) and _f(t.get("shares")) is not None]
+        if not txs:
+            continue
+        net_sh = sum(_f(t["shares"]) * (1 if t.get("ad") == "A" else -1) for t in txs)
+        priced = [t for t in txs if _f(t.get("price")) is not None]
+        net_v = sum(_f(t["shares"]) * _f(t["price"]) * (1 if t.get("ad") == "A" else -1) for t in priced)
+        iss = e.get("issuer") if isinstance(e.get("issuer"), dict) else {}
+        codes = sorted({str(t.get("code") or "") for t in txs})
+        rows.append({
+            "acc": acc, "fund": e.get("fund"), "form": _s(e.get("form"), 10), "fd": _s(e.get("fd"), 10),
+            "date": max((str(t.get("date") or "") for t in txs), default="") or None,
+            "issuer": {"name": _s(iss.get("name"), 120), "cik": _s(iss.get("cik"), 10),
+                       "ticker": _s(iss.get("ticker"), 12) or tickers.get(iss.get("cik") or "")},
+            "dir": "UP" if net_sh > 0 else "DOWN" if net_sh < 0 else "SAME",
+            "net_shares": net_sh, "net_usd": round(net_v) if priced else None,
+            "after": _f(txs[-1].get("after")),
+            "codes": [{"c": c, "zh": F4_CODES.get(c, c)} for c in codes],
+            "txs": [{"date": _s(t.get("date"), 10), "code": _s(t.get("code"), 2), "ad": _s(t.get("ad"), 1),
+                     "shares": _f(t.get("shares")), "price": _f(t.get("price")), "after": _f(t.get("after"))}
+                    for t in txs[:30]],
+            "index_url": _s(e.get("index_url"), 300),
+        })
+    rows.sort(key=lambda r: (r["fd"] or "", r["acc"]), reverse=True)
+    return rows
+
+
+# ======================= 汇总 =======================
+def build_all(P, funds_cfg, events, h13f, tickers, filings, state, run_info) -> dict:
+    names = {f["code"]: f.get("zh", f["code"]) for f in funds_cfg}
+    pidx = price_index(h13f)
+    own = ownership_rows(events, tickers, pidx, names)
+    ins = insider_rows(events, tickers)
+    qsum, qfull = quarter_views(funds_cfg, h13f)
+    verified = state.get("verified") or {}
+    funds = []
+    for f in funds_cfg:
+        code = f["code"]
+        ciks = list((f.get("ciks") or {}).keys())
+        mine = [r for r in own if r["fund"] == code]
+        funds.append({
+            "code": code, "zh": f.get("zh"), "en": f.get("en"), "note": f.get("note", ""), "lei": f.get("lei"),
+            "ciks": [{"cik": c, "sec_name": (verified.get(c) or {}).get("name")} for c in ciks],
+            "tracked": any(c in verified for c in ciks),
+            "n13": len(mine), "last13": mine[0]["fd"] if mine else None,
+            "n4": sum(1 for r in ins if r["fund"] == code), "q": qsum.get(code),
+        })
+    if run_info.get("ok"):
+        state["last_success_at"] = run_info["finished_at"]
+    counts = {"filings": len(filings), "parsed": sum(1 for v in filings.values()
+                                                     if isinstance(v, dict) and v.get("status") == "parsed")}
+    view = {"schema": 1, "updated_at": run_info.get("finished_at"), "last_success_at": state.get("last_success_at"),
+            "last_run": run_info, "counts": counts, "funds": funds, "events": own, "insider": ins}
+    store.save(P.data / "view.json", view, compact=True)
+    store.save(P.state, state)
+    for code, full in qfull.items():
+        store.save(P.data / "q" / f"{code}.json", full, compact=True)
+    qdir = P.data / "q"
+    if qdir.exists():                       # 没有 13F 数据的基金：删掉旧的明细文件，免得网页读到过时的内容
+        for old in qdir.glob("*.json"):
+            if old.stem not in qfull:
+                old.unlink()
+    return view

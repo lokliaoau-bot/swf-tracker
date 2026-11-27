@@ -1,0 +1,66 @@
+# 主权基金雷达 — 给 AI 的工作笔记
+
+**开工先读这一份，不用从头读代码。** 每做完一步就更新最下面的“当前进度”，并提交推送。
+完整背景和设计理由见 `HANDOVER.md`。
+
+## 这是什么
+
+点网页按钮 → GitHub Actions 跑 `scraper/run.py` → 从 SEC EDGAR 抓 9 家主权基金的 13D/13G、Form 4、13F →
+结果写进 `data/` 并提交回仓库 → 网页 `index.html`（GitHub Pages）读 `data/view.json`。
+用户 Lok 不写代码，用中文大白话沟通。和他的另一个应用“大股东公告雷达”（`lokliaoau-bot/asx-substantial-tracker`）同一套做法。
+
+## 干活的规矩（用户明确要求过）
+
+1. **只在用户点按钮时抓取，不要加定时任务。**
+2. 改动先在 `dev-*` 分支做，**测试 + 审查三轮（正确性 / 异常和边界 / GitHub 真实环境）通过后**才 fast-forward 合并到 `main`。
+3. 宁缺毋错：读不准的数字留空；只按 CIK 认基金，不按名字。
+4. 用户在聊天里发过 GitHub 令牌的话：不要用、不要写进任何文件。网页里的令牌由用户自己填，只存在他的浏览器里。
+5. SEC 要求的联系方式在仓库 Secret `SEC_USER_AGENT`（“名字 邮箱”），不要写进代码（仓库是公开的）。
+
+## 代码地图
+
+| 文件 | 内容 |
+| --- | --- |
+| `scraper/run.py` | 主程序：`sanitize`（读进来先洗）→ 每个 CIK 拉 submissions（`list_filings`，第一次见到的 CIK 用 `verify_cik` 核对登记名）→ 新申报排队（13D/G → Form 4 → 13F，同类先新后旧）→ `fetch_13` / `fetch_4` / `fetch_13f` → `check_owner`（正文里的申报人 CIK 核对）→ `finish` 存盘 + `build.build_all` |
+| `scraper/build.py` | 每次从全部存储重新算：`ownership_rows`（13D/G 和上一份比，`classify`）、`insider_rows`（Form 4）、`effective` / `diff` / `quarter_views`（13F 两期对比）、`price_index` / `ref_price`（估算用的参考价） |
+| `scraper/sec.py` | SEC 客户端：UA 必填、每秒 8 次、429/5xx 退避、403 抛 `SecBlocked` 整轮停、非 JSON 抛 `SecBadResponse`（当临时故障）；`Budget`（单次 20 分钟 / 6000 次请求） |
+| `scraper/schedule13.py` `form13f.py` `form4.py` `xmlutil.py` | 解析器。13D 和 13G 的 XML 标签名不一样，对照表在 `schedule13.py` 文件头 |
+| `scraper/store.py` | JSON 读写：读不出另存 `*.bad.json`；不写 NaN；先写临时文件再改名 |
+| `scraper/funds.json` | 名单（改名单只改这里） |
+| `index.html` | 单文件网页，原生 JS。全部用 `textContent`；`safeUrl` 只放行 sec.gov |
+| `tests/test_run.py` | 全流程（假 SEC：`tests/conftest.py` 的 `FakeSEC`） |
+| `tests/test_robust.py` | 坏数据、SEC 维护页、随机损坏 150 次 |
+| `tests/frontend_check.py` | Playwright 网页检查（`/usr/local/bin/python3 tests/frontend_check.py`） |
+
+## 数据文件（`data/`）
+
+| 文件 | 内容 |
+| --- | --- |
+| `filings.json` | 每份申报的处理状态（accession → status parsed/failed、tries、v=PARSER_VERSION、err、basis）。**去重靠它** |
+| `events.json` | 13D/G 和 Form 4 的解析结果（原始，不含环比） |
+| `13f/{基金}.json` | 每份 13F 的持仓行 `[cusip, 名称, 类别, PUT/CALL, SH/PRN, 股数, 市值美元]` |
+| `state.json` | 已核对的 CIK（`verified`）、已补过的分页（`pages_done`）、`last_success_at` |
+| `tickers.json` | 发行人 CIK → 股票代码（SEC 官方表） |
+| `view.json` | 网页用：基金汇总、13D/G 事件（带环比和估算）、Form 4、最后一次运行的提醒 |
+| `q/{基金}.json` | 网页点开某家基金 13F 时才读：两期全部变化 + 最新持仓 |
+
+版本号：改了解析规则加 `PARSER_VERSION`（已解析的全部重读）；只改 `build.py` 不用加（每次运行都重算）。
+
+## 本地怎么跑
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q                         # 全部离线
+python -m pyflakes scraper tests
+/usr/local/bin/python3 tests/frontend_check.py   # 需要 playwright + chromium
+```
+沙箱一般连不上 SEC。看真实数据：在测试分支上触发 `scrape.yml`（`workflow_dispatch`，`{"ref":"dev-xxx"}`），数据会提交回那个分支，再拉下来看。
+
+## 当前进度（每次更新这里）
+
+**用户说“继续”时：读这一节，从“进行中”的第一项接着干，不用重读代码。**
+
+### 进行中：第一版上线（2026-11-27）
+- [x] 代码、离线测试（第一轮正确性、第二轮异常和边界）
+- [ ] 第三轮：在 `dev-r1` 上真实运行（需要仓库 Secret `SEC_USER_AGENT`），检查数据
+- [ ] 合并到 `main`，用户开 GitHub Pages
