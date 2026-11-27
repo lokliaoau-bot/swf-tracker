@@ -83,7 +83,7 @@ def main():
 
         check("沙特公共投资基金" in tp and "净买入美股" in tp and "高度集中" in tp, "基金页：一句话画像")
         check("重仓新买（明显看好）" in tp and "清掉重仓股" in tp and "2026 年第 2 季度 持仓变化" in tp, "13F 季度动作带推测")
-        check("新进 5% 以上，想影响公司" in tp and "把握：中" in tp, "13D 动作带推测和把握")
+        check("投资一只私募信贷/基金（当大股东）" in tp and "把握：中" in tp, "13D 动作带推测和把握（BDC 认成私募信贷基金）")
         check(all("沙特" not in t and "卡塔尔" not in t for t in pg.locator("#page .ti .meta").all_inner_texts()), "基金页不重复写基金名")
         months = pg.locator("#page .month").all_inner_texts()
         check(months == sorted(months, reverse=True) and len(months) >= 2, f"按时间排、按月分组（最新在前）：{months}")
@@ -92,7 +92,7 @@ def main():
         check(m2 == list(reversed(months)), "可以改成最早在前")
         pg.click('#page button[data-tl="dir"] >> text=卖出方向')
         td = pg.inner_text("#page .timeline")
-        check("想影响公司" not in td and "清掉重仓股" in td and "重仓新买" not in td, "卖出方向：只留卖出的动作")
+        check("私募信贷" not in td and "清掉重仓股" in td and "重仓新买" not in td, "卖出方向：只留卖出的动作")
         pg.click('#page button[data-tl="dir"] >> text=全部')
         pg.click('#page button[data-tl="order"] >> text=最新在前')
         pg.click("#page details.mv >> nth=0")

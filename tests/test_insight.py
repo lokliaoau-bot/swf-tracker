@@ -199,3 +199,85 @@ def test_view_has_story_and_timeline_fields(repo, fake):
     assert "_rows" not in pif["quarters"][0]
     hk = next(f for f in v["funds"] if f["code"] == "HKMA")
     assert hk["story"]["points"] == [] and hk["quarters"] == []
+
+
+# ---------- 第三轮（真实数据）发现的情况
+def test_confidential_13f_quarter_is_not_a_sellout():
+    """挪威基金第 1、3 季度：整张持仓表申请保密，只有一行占位 → 不能当成全部卖光。"""
+    line = ["A", "APPLE", "COM", "", "SH", 100.0, 1000.0]
+    filings = {
+        "q2": {"period": "2026-06-30", "fd": "2026-08-12", "lines": [line]},
+        "q3": {"period": "2026-09-30", "fd": "2026-11-13", "lines": [], "conf": True, "skipped": 1},
+        "q1": {"period": "2026-03-31", "fd": "2026-05-11", "lines": [], "conf": True},
+        "q1x": {"period": "2026-03-31", "fd": "2027-05-10", "amend_type": "NEW HOLDINGS", "lines": [line]},
+    }
+    eff = build.effective(filings)
+    assert sorted(eff) == ["2026-03-31", "2026-06-30"]            # 9 月那期看不到，不放进来
+    info = build.period_info(filings)
+    assert info["2026-09-30"]["withheld"] and info["2026-03-31"]["released"] == "2027-05-10"
+    held = build.withheld_quarters({"N": {"filings": filings}}, "N")
+    assert [h["period"] for h in held] == ["2026-09-30"] and "不是全卖了" in held[0]["one"]
+
+
+def test_partial_confidential_exit_is_not_trusted():
+    row = {"t": "EXIT", "pct": -100.0, "prev": 10.0, "pxp": 5.0, "name": "X"}
+    g = insight.guess_13f(row, {"tot_p": 100.0}, partial=(False, True))
+    assert g["k"] == "UNKNOWN" and "保密" in g["why"]
+
+
+def test_private_credit_fund_calls_are_not_stock_picks():
+    r = own(kind="13D", issuer={"name": "West Bay BDC LLC"}, shares=11487948.71, pct=97.08,
+            prev=prev(9946940.54, 97.08, "SCHEDULE 13D/A"), d_shares=1541008.17, d_pct=0.0)
+    g = insight.guess_13(r)
+    assert g["k"] == "FUNDCALL" and "BDC" in g["why"]
+    r2 = own(kind="13D", issuer={"name": "Overland Advantage"}, shares=17750646.43, pct=55.9,
+             prev=prev(16817729.67, 56.8, "SCHEDULE 13D/A"), d_shares=932916.76, d_pct=-0.9)
+    assert insight.guess_13(r2)["k"] == "FUNDCALL"                 # 名字看不出，靠份额带小数
+    f = {"codes": [{"c": "P"}], "net_shares": 1541914.372, "after": 17668436.252, "net_usd": 27_000_000,
+         "issuer": {"name": "West Bay BDC LLC"}, "txs": [{"code": "P", "shares": 1541914.372, "price": 17.51}]}
+    assert insight.guess_f4(f)["k"] == "FUNDCALL"
+    assert insight.guess_13(own(issuer={"name": "Apple Inc."}, shares=7e6, pct=7.0, prev=prev(6e6, 6.0),
+                                d_shares=1e6, d_pct=1.0))["k"] == "BULL"
+
+
+def test_merger_completed_and_no_board_seat():
+    done = ("On September 29, 2026, Parent, Merger Sub, completed the previously announced transactions contemplated "
+            "by that certain Agreement and Plan of Merger, dated as of May 2, 2026 (the \"Merger Agreement\").")
+    assert [h["zh"] for h in insight.deal_hits(done)] == ["合并已完成"]
+    ea = ("Pursuant to the Merger Agreement and upon the terms and subject to the conditions set forth therein, on the "
+          "Closing Date, Merger Sub merged with and into the Issuer.")
+    assert insight.deal_hits(ea)[0]["zh"] == "合并已完成"
+    future = "The Merger is expected to be consummated in the first quarter of 2027 under the Merger Agreement."
+    assert insight.deal_hits(future)[0]["zh"] == "合并协议"
+    r = own(kind="13D", dir="BELOW5", shares=0, pct=0, prev=prev(8.7e7, 16.8, "SCHEDULE 13D/A"), d_shares=-8.7e7,
+            d_pct=-16.8, purpose=done)
+    g = insight.guess_13(r, prev_hits=["合并协议"])
+    assert g["k"] == "DEAL" and g["zh"].startswith("收购/合并已完成")
+    nob = "QIA will have minority protections, with no board seats (and only one non-voting board observer seat)."
+    assert insight.deal_hits(nob) == []
+
+
+def test_new_listing_swap_and_etf_in_13f():
+    ctx = {"tot_p": 1e6, "tot_c": 1e6, "index_like": False}
+    ipo = insight.guess_13f({"t": "NEW", "w": 5.0, "name": "SPACE EXPLORATION TECHN CORP"}, ctx, ipo=3)
+    assert ipo["k"] == "IPO" and "不一定是这季新买的" in ipo["why"]
+    assert insight.guess_13f({"t": "ADD", "pct": 20.0, "w": 1.0, "name": "ISHARES TR", "prev": 1, "pxp": 1}, ctx)["k"] == "ETF"
+    assert insight.name_key("EXXON MOBIL CORP") == insight.name_key("EXXONMOBIL HOLDINGS CORP") == "EXXONMOBIL"
+    rows = [{"cusip": "OLD", "name": "EXXON MOBIL CORP", "pc": "", "t": "EXIT", "est": -341_504_548,
+             "guess": {"k": "EXIT", "why": ""}},
+            {"cusip": "NEW", "name": "EXXONMOBIL HOLDINGS CORP", "pc": "", "t": "NEW", "est": 448_429_307,
+             "guess": {"k": "NEWBUY", "why": ""}}]
+    assert insight.apply_swaps(rows) == 2 and all(r["guess"]["k"] == "SWAP" for r in rows)
+    assert "SWAP" in insight.NOT_TRADES and "IPO" in insight.NOT_TRADES
+
+
+def test_split_rules_on_real_cases():
+    assert insight.split_factor(7.961, 0.248) == 8          # KLA：股数正好 8 倍，股价同期翻倍
+    assert insight.split_factor(28.62, 0.042) == 25         # Booking：1 拆 25，基金顺便多买了 14%
+    assert insight.split_factor(20.357, 0.033) == 25        # 同一次拆股，隔半年、基金卖了一些
+    assert insight.split_factor(18.87, 1.205) is None       # 真买入（价格没跟着变）
+    assert insight.looks_like_split(9.0, 0.2) and not insight.looks_like_split(4.1, 2.9)
+    prev = {("K", ""): ["KLA", 1000.0, 1_000_000.0]}
+    curr = {("K", ""): ["KLA", 7000.0, 2_100_000.0]}         # 股数 ×7、价格 ÷3.3：像拆股，但哪个倍数都对不上
+    r = build.diff(prev, curr)[0]
+    assert r["t"] == "SPLIT" and r["est"] is None and r["pct"] is None and r["split"] is None

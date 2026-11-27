@@ -216,6 +216,16 @@ details.howto li { margin: 6px 0; line-height: 1.55; }
         <li><b>股数没变、比例变了 → 基金没动。</b>比例变高 = 公司回购了股票；比例变低 = 公司发了新股，被摊薄。</li>
         <li><b>拆股：</b>股数变成 10 倍、每股价格变成十分之一 → 不是买卖，不估金额。</li>
         <li><b>Form 4：</b>代码 P（自己掏钱买）是最强的看好信号；S 是卖出；A 是获授（例如派驻董事拿的股份），不算看好。</li>
+        <li><b>向私募信贷基金缴款 → 不是挑股票。</b>阿布扎比、卡塔尔常当私募信贷基金（名字里有 BDC、Private Credit、Lending）的大股东，
+          基金按约定分批“要钱”，它就按比例交钱，所以“买入”很频繁、金额很整（例如每次 $4,500 万）。这说明它在加码“放贷收利息”这类资产，不是看好某家上市公司。
+          另一个特征：基金份额有小数（例如 9,946,940.54 份），上市公司的股票没有。</li>
+        <li><b>新出现在美股名单里 → 不一定是新买的。</b>13F 只报美国上市的股票。新上市的公司（例如 SpaceX），或者外国大公司改在美国直接挂牌（例如阿斯利康、道达尔），
+          会第一次出现在 13F 里，基金可能早就持有。这些不算进“净买入”。</li>
+        <li><b>换了代码 / 换了股票类别 → 不是买卖。</b>同一家公司一行减、一行加，合起来差不多（例如埃克森美孚改组换了新代码、Alphabet 的 A 股换成 C 股），就当成换代码。</li>
+        <li><b>收购/合并已完成：</b>13D 原文用过去式写合并已经完成（consummated、completed、merged with and into），股票会被注销或换成现金。</li>
+        <li><b>指数型基金整只卖光一家大公司 → 值得查新闻。</b>常见原因是道德/责任投资排除（挪威基金有道德委员会，会公布排除名单），或公司被收购、换了代码。</li>
+        <li><b>ETF：</b>买卖 iShares、Vanguard 这类 ETF（一篮子股票）是调整整体仓位，不是挑股票。</li>
+        <li><b>13F 申请保密的季度：</b>挪威基金每年第 1、3 季度的 13F 整张持仓表申请保密，一般约一年后才补公布。那几季看不到，不是全卖了；季度对比会隔半年。</li>
         <li>金额都是用季末价估的，不是实际成交价。13F 是季末快照，季度结束后 45 天内才交，季度中间的买卖看不到。</li>
       </ul>
     </div>
@@ -600,8 +610,16 @@ details.howto li { margin: 6px 0; line-height: 1.55; }
     const q = it.r, f = fundsAll().find((x) => x.code === it.fund) || {};
     const c = el("article", "ti tq"); c.append(dateCol(q.period, "季末"));
     const b = el("div", "tb");
+    if (q.withheld) {                     // 申请了保密的季度：只放一句说明
+      b.append(itemMeta(it, showFund, [el("span", "form", "13F"), term("季度持仓", TERM["13F"]),
+        (q.fd ? fmtDate(q.fd) + " 交" : "")]));
+      b.append(el("div", "co", qName(q.period) + "：持仓保密，暂时看不到"));
+      b.append(el("div", "qone", q.one || ""));
+      c.append(b);
+      return c;
+    }
     b.append(itemMeta(it, showFund, [el("span", "form", "13F"), term("季度持仓", TERM["13F"]),
-      (q.fd ? fmtDate(q.fd) + " 公布" : "公布日不明"), "对比 " + fmtDate(q.prev)]));
+      (q.fd ? fmtDate(q.fd) + (q.released ? " 才补公布（原来申请保密）" : " 公布") : "公布日不明"), "对比 " + fmtDate(q.prev)]));
     b.append(el("div", "co", qName(q.period) + " 持仓变化"));
     b.append(el("div", "qone", q.one || ""));
     const cn = q.counts || {};
@@ -609,6 +627,8 @@ details.howto li { margin: 6px 0; line-height: 1.55; }
     if (q.n_flow) bits.push(`其中 ${q.n_flow} 只是跟着整体变`);
     if (q.n_index) bits.push(`${q.n_index} 只是跟指数的小仓位`);
     if (q.n_split) bits.push(`${q.n_split} 只是拆股`);
+    if (q.n_swap) bits.push(`${q.n_swap} 行是换代码/换股票类别`);
+    if (q.n_option) bits.push(`另有 ${q.n_option} 行期权（常用来对冲，不列出）`);
     b.append(el("div", "sub", bits.join(" · ")));
     const moves = (q.moves || []).filter((m) => dir === "all" || (m.guess && m.guess.tone === dir));
     if (moves.length) {
@@ -623,7 +643,7 @@ details.howto li { margin: 6px 0; line-height: 1.55; }
         const g = m.guess || {};
         s.append(l1, el("div", "l2 " + toneCls(g.tone), "推测：" + (g.zh || "—") + (g.conf ? `（把握${g.conf}）` : "")));
         d.append(s);
-        const facts = [`股数 ${big(m.prev)} → ${big(m.curr)}` + (isNum(m.pct) ? `（${m.pct > 0 ? "+" : ""}${m.pct}%）` : "")];
+        const facts = [`股数 ${big(m.prev)} → ${big(m.curr)}` + (isNum(m.pct) && Math.abs(m.pct) < 1000 ? `（${m.pct > 0 ? "+" : ""}${m.pct}%）` : "")];
         if (isNum(m.w)) facts.push(`现在占组合 ${m.w.toFixed(2)}%`);
         if (isNum(m.xs) && m.xs !== m.est) facts.push(`比整体多买/少买的部分约 ${usd(m.xs, true)}`);
         d.append(el("div", "why", (g.why || "") + "　" + facts.join("；") + "。"));
@@ -897,7 +917,7 @@ details.howto li { margin: 6px 0; line-height: 1.55; }
       tr.append(el("td", "", r.name + (r.pc ? `（${r.pc === "CALL" ? "看涨期权" : "看跌期权"}）` : "")));
       tr.append(el("td", "", el("span", "tag " + (CT[r.t] ? CT[r.t][1] : ""), (CT[r.t] || [r.t])[0])));
       tr.append(el("td", "num", big(r.prev)), el("td", "num", big(r.curr)),
-                el("td", "num", (r.t === "SPLIT" ? "—" : big(r.d, true) + (isNum(r.pct) ? `（${r.pct > 0 ? "+" : ""}${r.pct}%）` : ""))
+                el("td", "num", (r.t === "SPLIT" ? "—" : big(r.d, true) + (isNum(r.pct) && Math.abs(r.pct) < 1000 ? `（${r.pct > 0 ? "+" : ""}${r.pct}%）` : ""))
                                 + (isNum(r.split) ? `　拆股 ×${r.split >= 1 ? r.split : "1/" + Math.round(1 / r.split)} 已调整` : "")),
                 el("td", "num", usd(r.value)), el("td", "num", isNum(r.w) ? r.w.toFixed(2) + "%" : "—"),
                 el("td", "num " + (r.est > 0 ? "up" : "down"), usd(r.est, true)),

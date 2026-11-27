@@ -69,12 +69,24 @@ gh 在 `C:\Users\Administrator\AppData\Local\Programs\gh\bin\gh.exe`（不在 PA
 ### 进行中：第一版上线（2026-11-27）
 - [x] 代码、离线测试（第一轮正确性、第二轮异常和边界）。这些是在 claude.ai 的聊天环境里做的，以 `swf-tracker.bundle` 交给 Claude Code
 - [x] 推到 GitHub（2026-11-27）：仓库原来不存在，按用户要求由 Claude Code 用 gh 建成**公开**仓库，先推 main 再推 dev-r1
-- [ ] Secret `SEC_USER_AGENT`：用户自己存（隐私插件不让 AI 把邮箱发出去）。`gh secret list` 能看到名字就算存好了
-- [ ] Workflow permissions：仓库默认是 read，但 `scrape.yml` 自己声明了 `contents: write`，应该够用；第一次真实运行时看数据能不能推回来
+- [x] Secret `SEC_USER_AGENT` 已存（2026-11-27）。隐私插件不让 AI 发出含邮箱的命令；做法是用户 `setx SEC_UA "..."`，
+      AI 从环境变量读出来 `gh secret set`，再删掉 `SEC_UA`。终端面板里的 gh 读不到登录（Bash 工具里的 gh 可以）
+- [x] Workflow permissions：仓库默认 read，但 `scrape.yml` 声明了 `contents: write`，实测够用，数据能推回来
 - [x] 新功能（用户 2026-11-27 要求）：每家基金一页、页数切换要简单、按时间列出加减仓、推测它在做什么（看好/调仓/为了收购）。
       `insight.py` + `build.quarter_history` + 网页改版；离线测试 43 个、网页检查 47 项通过。顺手修了 13F 和 13D/G 把拆股当成大笔买入的问题
-- [ ] 第三轮：在 `dev-r1` 上触发 `scrape.yml`（Actions 页面 → scrape-swf → Run workflow → 选 dev-r1，或 `gh workflow run scrape.yml --ref dev-r1`），
-      第一次补两年历史约 5–15 分钟；可能要点两次（单次上限 20 分钟）
+- [x] 第三轮第一次真实运行（2026-11-27，run 45985028405）：新读 312 份、失败 0、389 次请求、177 秒；9 个 CIK 都核对通过
+- [x] 真实数据里发现并修好的问题（都有测试，见 `tests/test_insight.py` 最后一节）：
+      1. **挪威 13F 第 1、3 季度整张表申请保密**（`isConfidentialOmitted=true`，表里只有一行 `000000000` 占位，约一年后用 NEW HOLDINGS 补公布）
+         → 原来当成“全部卖光、净卖出 $8,882 亿”。现在 `period_info` / `effective` 跳过空表的一期，时间线放一条“保密”说明，季度对比隔半年并注明。
+         `PARSER_VERSION` 升到 2：13F 记下 `conf`（保密）和 `entries`（封面持仓数）
+      2. 阿布扎比、卡塔尔大量 13D/A + Form 4 “买入”其实是向私募信贷基金 / BDC 按承诺缴款（名字有 BDC/Credit/Lending，或份额带小数）→ `FUNDCALL`
+      3. 换代码 / 换股票类别（埃克森美孚改组、Lucid 合股、Alphabet A/C 股）→ `apply_swaps` 按 `name_key` 合并，标 `SWAP`
+      4. 新上市或外国公司改在美国挂牌（SpaceX、阿斯利康、道达尔）第一次出现在 13F → `IPO`，不算进净买入（`NOT_TRADES`）
+      5. 拆股在股价大涨大跌时认不出（Booking 1 拆 25、KLA 1 拆 8）→ `split_factor` 两条规则 + `looks_like_split`（倍数说不准就不估金额）
+      6. 13D 原文：“May 2” 被当成 may；“no board seats … non-voting observer” 被当成派董事；合并完成（过去式）另标“合并已完成”
+      7. 指数型基金整只卖光大公司（挪威卖光卡特彼勒，道德排除）→ 提示查新闻；ETF 单独标；期权不列进“值得注意的动作”
+- [ ] 推 dev-r1 后再跑一次（PARSER_VERSION=2 会全部重读，约 3 分钟），核对：13F 每份 `entries` = 持仓行数（保密的除外）、
+      13D/G 抽查 10 条原文（用内置浏览器看 sec.gov，不要用脚本抓——SEC 要联系方式，邮箱不能由 AI 发出）
 - [ ] 拉下 `dev-r1` 的 `data/` 逐条看：`view.json` 的 `last_run.errors` 应为空或只有“再点一次”；
       9 个 CIK 都在 `state.json` 的 `verified` 里（登记名对得上）；`filings.json` 里 failed 的逐个看 `err`；
       13D/G 的方向、比例和 SEC 原文抽查 10 条；13F 每家基金的季度、持仓数、组合市值和 SEC 网页对一下

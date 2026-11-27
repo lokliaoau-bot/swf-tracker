@@ -49,11 +49,8 @@ def _s(x, n=200):
 
 
 # ======================= 13F =======================
-def effective(filings: dict) -> dict[str, dict]:
-    """{period: {(cusip, put_call): [name, shares, value]}}。
-
-    每一期：最晚交的原件 / RESTATEMENT 为底，加上它之后交的 NEW HOLDINGS 修正。只算股票（SH）。
-    """
+def _period_groups(filings: dict) -> dict[str, list[dict]]:
+    """{period: [底稿, 之后的 NEW HOLDINGS 修正…]}。底稿 = 最晚交的原件 / RESTATEMENT；没有底稿的一期不算。"""
     by_p: dict[str, list] = {}
     for acc, f in (filings or {}).items():
         if not isinstance(f, dict) or not _d(f.get("period")):
@@ -64,9 +61,41 @@ def effective(filings: dict) -> dict[str, dict]:
         lst.sort(key=lambda t: (t[0], t[1]))
         kinds = ["add" if str(f.get("amend_type") or "").upper().startswith("NEW") else "base" for _, _, f in lst]
         base = max((i for i, k in enumerate(kinds) if k == "base"), default=None)
-        if base is None:
-            continue
-        use = [lst[i][2] for i in range(base, len(lst)) if i == base or kinds[i] == "add"]
+        if base is not None:
+            out[period] = [lst[i][2] for i in range(base, len(lst)) if i == base or kinds[i] == "add"]
+    return out
+
+
+def period_info(filings: dict) -> dict[str, dict]:
+    """每一期的 13F 是不是申请了保密。
+
+    withheld：底稿的持仓表是空的（挪威基金第 1、3 季度就是这样：整张表申请保密，只放一行占位），
+              而且还没有补公布的 NEW HOLDINGS 修正 → 这一期看不到，不能当成“全部卖光”。
+    partial：底稿说有部分持仓申请保密、没放进表里 → 这期看起来“清仓”的，可能只是没公开。
+    released：底稿是空的，但后来用 NEW HOLDINGS 修正补公布了（日期）。
+    """
+    out = {}
+    for period, use in _period_groups(filings).items():
+        base, adds = use[0], use[1:]
+        n_base = sum(1 for ln in base.get("lines") or [] if isinstance(ln, list) and len(ln) == 7 and ln[3] not in ("PUT", "CALL"))
+        n_add = sum(len(f.get("lines") or []) for f in adds)
+        out[period] = {
+            "fd": str(base.get("fd") or "")[:10] or None,
+            "withheld": n_base == 0 and n_add == 0,
+            "partial": base.get("conf") is True and n_base > 0 and not adds,
+            "released": str(adds[-1].get("fd") or "")[:10] if (n_base == 0 and n_add) else None,
+        }
+    return out
+
+
+def effective(filings: dict) -> dict[str, dict]:
+    """{period: {(cusip, put_call): [name, shares, value]}}。
+
+    每一期：最晚交的原件 / RESTATEMENT 为底，加上它之后交的 NEW HOLDINGS 修正。只算股票（SH）。
+    持仓表是空的一期（申请保密）不放进来——看不到不等于卖光了。
+    """
+    out = {}
+    for period, use in _period_groups(filings).items():
         h: dict = {}
         for f in use:
             for ln in f.get("lines") or []:
@@ -80,7 +109,8 @@ def effective(filings: dict) -> dict[str, dict]:
                 cur = h.setdefault(k, [str(name or ""), 0.0, 0.0])
                 cur[1] += sh
                 cur[2] += val
-        out[period] = h
+        if any(k[1] == "" and v[1] > 0 for k, v in h.items()):
+            out[period] = h
     return out
 
 
@@ -96,13 +126,15 @@ def diff(prev: dict, curr: dict) -> list[dict]:
         split = None
         if sp > 0 and sc > 0 and k[1] == "":
             split = insight.split_factor(sc / sp, (pxc / pxp) if (pxc and pxp) else None)
+        unsure = (not split and sp > 0 and sc > 0 and k[1] == ""
+                  and insight.looks_like_split(sc / sp, (pxc / pxp) if (pxc and pxp) else None))
         base = sp * (split or 1)
         d = sc - base
         if sp == 0 and sc > 0:
             t = "NEW"
         elif sc == 0 and sp > 0:
             t = "EXIT"
-        elif split and abs(d) <= 0.005 * base:
+        elif (split and abs(d) <= 0.005 * base) or unsure:
             t = "SPLIT"
         elif d > 0:
             t = "ADD"
@@ -113,7 +145,7 @@ def diff(prev: dict, curr: dict) -> list[dict]:
         px = pxc or pxp
         rows.append({
             "cusip": k[0], "pc": k[1], "name": nc or np_, "t": t, "prev": sp, "curr": sc, "d": d,
-            "pct": round(d / base * 100, 1) if base else None, "value": vc,
+            "pct": round(d / base * 100, 1) if (base and not unsure) else None, "value": vc,
             "px": round(px, 4) if px else None, "pxp": round(pxp, 4) if pxp else None,
             "est": round(d * px) if (px and t != "SPLIT") else None,
             "w": round(vc / total * 100, 3) if (total and k[1] == "") else None,
@@ -185,29 +217,46 @@ def period_dates(filings: dict) -> dict[str, str]:
 
 
 def quarter_history(funds_cfg, h13f, effs) -> dict[str, list[dict]]:
-    """每家基金、每两期相邻的 13F：整体情况 + 每只股票的推测 + 值得注意的几笔（旧 → 新）。"""
+    """每家基金、每两期相邻的 13F：整体情况 + 每只股票的推测 + 值得注意的几笔（旧 → 新）。
+
+    “相邻”是指相邻的、看得到的两期：中间那期申请了保密（持仓表是空的）就跳过它，这时 gap > 1。
+    """
     out: dict[str, list[dict]] = {}
     for f in funds_cfg:
         code = f["code"]
         eff = effs.get(code) or {}
         periods = sorted(eff)
-        fds = period_dates(((h13f.get(code) or {}).get("filings")) or {})
+        filings = ((h13f.get(code) or {}).get("filings")) or {}
+        fds, info = period_dates(filings), period_info(filings)
+        first_seen: dict[str, str] = {}          # 每只股票最早出现在名单里哪家基金的哪一期 13F
+        for o in effs.values():
+            for pp, hold in o.items():
+                for (cu, pc), v in hold.items():
+                    if pc == "" and v[1] > 0 and pp < first_seen.get(cu, "9999"):
+                        first_seen[cu] = pp
         qs = []
         for p0, p1 in zip(periods, periods[1:]):
             prev, curr = eff[p0], eff[p1]
             ctx = insight.quarter_context(prev, curr)
             rows = diff(prev, curr)
             others = [(effs[o][p0], effs[o][p1]) for o in effs if o != code and p0 in effs[o] and p1 in effs[o]]
+            part = ((info.get(p0) or {}).get("partial", False), (info.get(p1) or {}).get("partial", False))
             for r in rows:
                 key = (r["cusip"], r["pc"])
                 gone = False
                 if r["t"] == "EXIT" and not r["pc"]:
                     held = [o1 for o0, o1 in others if (o0.get(key) or [0, 0])[1] > 0]
                     gone = bool(held) and all((o1.get(key) or [0, 0])[1] == 0 for o1 in held)
-                r["guess"] = insight.guess_13f(r, ctx, takeover=gone)
+                ipo = 0
+                if r["t"] == "NEW" and not r["pc"] and p0 < first_seen.get(r["cusip"], "") <= p1:
+                    ipo = 1 + sum(1 for o0, o1 in others if (o1.get(key) or [0, 0])[1] > 0)
+                    if ipo < 2 and not (ctx["index_like"] and (r["w"] or 0) >= 0.05):
+                        ipo = 0
+                r["guess"] = insight.guess_13f(r, ctx, takeover=gone, partial=part, ipo=ipo)
                 r["xs"] = insight.excess_usd(r, ctx)
+            n_swap = insight.apply_swaps(rows)
             stock = [r for r in rows if not r["pc"]]
-            noise = ("FLOW", "INDEX", "SPLIT")
+            noise = ("FLOW", "INDEX", "SPLIT", "SWAP", "OPTION")      # 期权不一定代表方向，只计数
             if ctx["index_like"]:
                 def rank(r):
                     return abs(r["xs"] or 0)
@@ -215,15 +264,24 @@ def quarter_history(funds_cfg, h13f, effs) -> dict[str, list[dict]]:
                 def rank(r):
                     return abs(r["est"] or 0)
             notable = sorted((r for r in rows if r["guess"]["k"] not in noise), key=rank, reverse=True)[:NOTABLE]
-            buy = round(sum(r["est"] for r in stock if (r["est"] or 0) > 0))
-            sell = round(-sum(r["est"] for r in stock if (r["est"] or 0) < 0))
+            real = [r for r in stock if r["guess"]["k"] not in insight.NOT_TRADES]      # 新出现/换代码/被收购不算主动买卖
+            buy = round(sum(r["est"] for r in real if (r["est"] or 0) > 0))
+            sell = round(-sum(r["est"] for r in real if (r["est"] or 0) < 0))
+            gap = max(1, round(((_d(p1) - _d(p0)).days) / 91.3))
+            one = insight.quarter_summary(ctx, rows)
+            if gap > 1:
+                one = (f"注意：这是和 {p0} 比（隔了 {gap} 个季度），中间那一季的持仓申请了保密、看不到。"
+                       f"所以变化是 {gap} 个季度加在一起的。") + one
+            released = (info.get(p1) or {}).get("released")
             qs.append({
-                "period": p1, "prev": p0, "fd": fds.get(p1), "ctx": ctx,
+                "period": p1, "prev": p0, "fd": released or fds.get(p1), "released": bool(released), "gap": gap,
+                "partial": any(part), "ctx": ctx,
                 "counts": {t: sum(1 for r in stock if r["t"] == t) for t in CHANGE_TYPES},
-                "buy": buy, "sell": sell, "net": buy - sell, "one": insight.quarter_summary(ctx, rows),
+                "buy": buy, "sell": sell, "net": buy - sell, "one": one,
                 "n_flow": sum(1 for r in stock if r["guess"]["k"] == "FLOW"),
                 "n_index": sum(1 for r in stock if r["guess"]["k"] == "INDEX"),
-                "n_split": sum(1 for r in stock if r["t"] == "SPLIT"),
+                "n_split": sum(1 for r in stock if r["t"] == "SPLIT"), "n_swap": n_swap,
+                "n_option": sum(1 for r in rows if r["pc"]),
                 "n_moves": len(rows), "n_rest": len(rows) - len(notable),
                 "moves": [{k: r[k] for k in ("cusip", "pc", "name", "t", "prev", "curr", "d", "pct", "est", "xs", "w",
                                              "split", "guess")} for r in notable],
@@ -231,6 +289,15 @@ def quarter_history(funds_cfg, h13f, effs) -> dict[str, list[dict]]:
             })
         out[code] = qs
     return out
+
+
+def withheld_quarters(h13f, code) -> list[dict]:
+    """申请了保密、持仓表是空的那几期：时间线上放一条说明，免得以为那一季什么都没做或者全卖了。"""
+    info = period_info(((h13f.get(code) or {}).get("filings")) or {})
+    return [{"period": p, "withheld": True, "fd": x["fd"],
+             "one": "这一季的 13F 申请了保密（SEC 允许），持仓表是空的，通常要大约一年后才补公布。"
+                    "所以这一季看不到加减仓——不是全卖了。"}
+            for p, x in sorted(info.items()) if x["withheld"]]
 
 
 # ======================= 13D / 13G =======================
@@ -377,8 +444,9 @@ def build_all(P, funds_cfg, events, h13f, tickers, filings, state, run_info) -> 
         ciks = list((f.get("ciks") or {}).keys())
         mine = [r for r in own if r["fund"] == code]
         qs = hist.get(code) or []
+        held = withheld_quarters(h13f, code)
         tracked = any(c in verified for c in ciks)
-        story = (insight.fund_story(f, mine, [r for r in ins if r["fund"] == code], qs, today, qsum.get(code))
+        story = (insight.fund_story(f, mine, [r for r in ins if r["fund"] == code], qs, today, qsum.get(code), held)
                  if tracked else {"one": f.get("note") or "不追。", "points": []})
         funds.append({
             "code": code, "zh": f.get("zh"), "short": f.get("short") or f.get("zh"), "en": f.get("en"),
@@ -388,7 +456,8 @@ def build_all(P, funds_cfg, events, h13f, tickers, filings, state, run_info) -> 
             "n13": len(mine), "last13": mine[0]["fd"] if mine else None,
             "n4": sum(1 for r in ins if r["fund"] == code), "q": qsum.get(code),
             "story": story,
-            "quarters": [{k: v for k, v in q.items() if not k.startswith("_")} for q in reversed(qs)],
+            "quarters": sorted([{k: v for k, v in q.items() if not k.startswith("_")} for q in qs] + held,
+                               key=lambda q: q["period"], reverse=True),
         })
     if run_info.get("ok"):
         state["last_success_at"] = run_info["finished_at"]

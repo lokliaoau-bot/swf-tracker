@@ -70,7 +70,10 @@ def g(k, zh, why, conf, tone, **extra) -> dict:
 def split_factor(share_ratio, price_ratio=None, tol=0.10):
     """股数变成原来的 share_ratio 倍，像拆股（>1）或合股（<1）就返回倍数，否则 None。
 
-    有价格（13F）：股数倍数离 k 不超过 tol，而且每股价格差不多变成 1/k（允许这一季股价本身涨跌 -30%~+40%）。
+    有价格（13F），满足任一条就算：
+      A. 股数几乎正好是 k 倍（±2%），每股价格在 1/k 的 0.4~2.5 倍之间（这段时间股价本身可能大涨大跌）；
+      B. 股数离 k 倍不超过 25%（k=2 时 10%，基金顺便也买卖了一些），每股价格在 1/k 的 0.7~1.4 倍之间。
+      几个 k 都符合时，选“股数和价格都最贴近”的那个。
     没有价格（13D/G）：调用方自己保证比例没变，这里只要求股数几乎正好是 k 倍（tol 传小一点）。
     """
     r = _n(share_ratio)
@@ -80,17 +83,45 @@ def split_factor(share_ratio, price_ratio=None, tol=0.10):
     best = None
     for k in SPLIT_K:
         for f in (float(k), 1.0 / k):
-            if abs(r / f - 1) > tol:
-                continue
+            dr = abs(math.log(r / f))
             if price_ratio is not None:
-                if not pr or pr <= 0 or not (0.7 <= pr * f <= 1.4):
+                if not pr or pr <= 0:
                     continue
-                score = abs(math.log(pr * f))
+                dp = abs(math.log(pr * f))
+                a = dr <= math.log(1.02) and 0.4 <= pr * f <= 2.5
+                b = dr <= math.log(1.10 if k == 2 else 1.25) and 0.7 <= pr * f <= 1.4
+                if not (a or b):
+                    continue
+                score = dr + dp
             else:
-                score = abs(r / f - 1)
+                if abs(r / f - 1) > tol:
+                    continue
+                score = dr
             if best is None or score < best[0]:
                 best = (score, f)
     return best[1] if best else None
+
+
+def looks_like_split(share_ratio, price_ratio) -> bool:
+    """倍数说不准，但股数和每股价格反方向大幅变化（股数 ×1.8 以上、价格 ÷1.8 以上，或反过来）：多半是拆股/合股。"""
+    r, pr = _n(share_ratio), _n(price_ratio)
+    if not r or not pr:
+        return False
+    return (r >= 1.8 and pr <= 1 / 1.8) or (r <= 1 / 1.8 and pr >= 1.8)
+
+
+_SUFFIX = {"INC", "CORP", "CORPORATION", "CO", "COS", "LTD", "LIMITED", "PLC", "HOLDINGS", "HOLDING", "HLDGS", "HLDG",
+           "HLDNGS", "NEW", "DEL", "THE", "GROUP", "GRP", "SA", "NV", "AG", "SE", "LLC", "LP", "CL", "CLASS", "COM",
+           "ORD", "SHS", "ADR", "SPONSORED", "A", "B", "C"}
+
+
+def name_key(name) -> str:
+    """同一家公司的不同代码/不同类别股票，用名字认出来：去掉标点、空格和 INC / CORP / HOLDINGS / CL A 这类词。
+
+    EXXON MOBIL CORP 和 EXXONMOBIL HOLDINGS CORP → EXXONMOBIL；ALPHABET INC 的 A 股和 C 股 → ALPHABET。
+    """
+    toks = re.sub(r"[^A-Z0-9 ]", " ", str(name or "").upper()).split()
+    return "".join(t for t in toks if t not in _SUFFIX)
 
 
 # ======================= 13D 第 4 项（交易目的）里的关键词 =======================
@@ -109,11 +140,20 @@ _PHRASES = [
 _PHRASES = [(grp, zh, re.compile(p, re.I)) for grp, zh, p in _PHRASES]
 _NEG = re.compile(r"\b(?:no|not|none|nor|neither)\b[^.;]{0,80}\b(?:plans?|proposals?|intentions?|agreements?)\b"
                   r"|\bexcept as\b|\bother than as\b", re.I)
+# “没有董事席位、只有一个无投票权的观察员”这种不算派董事
+_NO_BOARD = re.compile(r"\bno (?:board|director)|\bwithout (?:any )?(?:board|director)|\bnon-voting (?:board )?observer", re.I)
+# 合并已经完成（过去式），而不是“预计/将会完成”
+_DONE = re.compile(r"\bconsummated\b|\bcompleted the\b|\bmerged with and into\b|\b(?:was|were|has been|have been) completed\b",
+                   re.I)
+_NOT_YET = re.compile(r"\b(?:expected|anticipated|will|would|shall|intends?)\b")   # 只认小写：May 2 是日期
 _SENT = re.compile(r"(?<=[.;])\s+(?=[A-Z(“\"])")
 
 
 def deal_hits(text) -> list[dict]:
-    """在 13D 的交易目的原文里找“收购 / 派董事 / 认购”的说法。否定句（“没有任何计划……”）不算。"""
+    """在 13D 的交易目的原文里找“收购 / 派董事 / 认购”的说法。否定句（“没有任何计划……”）不算。
+
+    合并协议那句如果是过去式（已经完成），标成“合并已完成”，和“签了合并协议”分开。
+    """
     if not isinstance(text, str) or not text.strip():
         return []
     out, seen = [], set()
@@ -122,12 +162,40 @@ def deal_hits(text) -> list[dict]:
             continue
         for grp, zh, rx in _PHRASES:
             m = rx.search(sent)
+            if grp == "board" and m and _NO_BOARD.search(sent):
+                continue
+            if grp == "deal" and m and _DONE.search(sent) and not _NOT_YET.search(sent):
+                zh = "合并已完成"
             if m and zh not in seen:
                 seen.add(zh)
                 s = " ".join(sent.split())
                 a = max(0, m.start() - 90)
                 out.append({"grp": grp, "zh": zh, "quote": ("…" if a else "") + s[a:a + 240] + ("…" if len(s) > a + 240 else "")})
     return out
+
+
+# ======================= 基金份额（私募信贷 / BDC）和 ETF =======================
+_VEHICLE = re.compile(r"\bBDC\b|PRIVATE CREDIT|DIRECT LENDING|\bLENDING\b|SENIOR CREDIT|INCOME FUND"
+                      r"|CREDIT (?:PARTNERS|INCOME|FUND|INVESTMENTS|OPPORTUNITIES|STRATEGIES)|\bFUND\b", re.I)
+_ETF = re.compile(r"\b(?:ISHARES|SPDR|VANGUARD|INVESCO QQQ|SELECT SECTOR|PROSHARES|WISDOMTREE|DIREXION|"
+                  r"SCHWAB STRATEGIC|GLOBAL X|VANECK|ETF|EXCHANGE TRADED|INDEX FDS)\b", re.I)
+
+
+def is_etf(name) -> bool:
+    return isinstance(name, str) and bool(_ETF.search(name))
+
+
+def vehicle_reason(name, *nums) -> str | None:
+    """被投的“公司”其实是一只基金（私募信贷、BDC）？是的话返回理由。
+
+    依据：名字里有 BDC / Private Credit / Lending 之类；或者股数带小数（基金按净值发份额才会有小数，上市公司股票没有）。
+    """
+    m = _VEHICLE.search(name) if isinstance(name, str) else None
+    if m:
+        return f"名字里有“{m.group(0)}”"
+    if any((x := _n(v)) is not None and abs(x - round(x)) > 1e-6 for v in nums):
+        return "股数带小数（基金按净值发份额才会这样，上市公司的股票没有小数）"
+    return None
 
 
 # ======================= 13D / 13G =======================
@@ -158,6 +226,18 @@ def guess_13(r: dict, cap_pct=None, prev_hits=()) -> dict:
         res = g("UNKNOWN", "看不出方向",
                 "旧式文本申报，数字没读出来，请看原文。" if (sh is None and pct is None)
                 else "这是修正申报，但库里没有它的上一份（可能在两年以前），比不出是加还是减。", "—", "flat")
+    elif dirn in ("NEW", "UP") and (veh := vehicle_reason((r.get("issuer") or {}).get("name"), sh, psh)):
+        if dirn == "NEW":
+            res = g("FUNDCALL", "投资一只私募信贷/基金（当大股东）",
+                    f"{veh}：这家其实是一只基金（多半是私募信贷 / BDC，专门放贷收利息），它一上来就持有 "
+                    f"{_pc(pct) if pct is not None else '—'}，是基石投资人。这是在配置“放贷收利息”这类资产，"
+                    "不是看好某一家上市公司。", "中", "up")
+        else:
+            res = g("FUNDCALL", "向基金按承诺缴款",
+                    f"{veh}：这家其实是一只基金（多半是私募信贷 / BDC）。这类基金按约定分批向投资人“要钱”，"
+                    f"它按承诺交钱，所以份额越来越多（这次多了 {ratio:.0%}{move}）。"
+                    "说明它在持续加码这类资产，不是在市场上挑股票。" if ratio is not None else
+                    f"{veh}：这家其实是一只基金，份额增加多半是按承诺分批缴款。", "中", "up")
     elif dirn == "NEW":
         if kind == "13D":
             res = g("INFLUENCE", "新进 5% 以上，想影响公司",
@@ -173,8 +253,10 @@ def guess_13(r: dict, cap_pct=None, prev_hits=()) -> dict:
     elif dirn == "UP":
         if ratio is not None and ratio >= 0.10 and d_pct is not None and ppct and abs(d_pct) < max(0.5, ppct * 0.05):
             res = g("FOLLOW", "按比例认购新股（支持公司融资）",
-                    f"股数多了 {ratio:.0%}，但比例几乎没变{move}：公司发了新股，它跟着按比例买，"
-                    "保持原来的持股比例——等于在出钱支持公司融资。", "中", "up")
+                    f"股数多了 {ratio:.0%}，但比例几乎没变{move}：多半是公司发了新股，它跟着按比例买，"
+                    "保持原来的持股比例——等于在出钱支持公司融资。"
+                    + ("" if kind == "13D" else "也可能是这类股票的总数变了（例如别的类别的股票转换过来），看原文确认。"),
+                    "中" if kind == "13D" else "弱", "up")
         elif ratio is not None:
             big = ratio >= 0.5
             res = g("BULL", "大幅加仓（看好）" if big else "加仓（看好）",
@@ -232,7 +314,10 @@ def guess_13(r: dict, cap_pct=None, prev_hits=()) -> dict:
         if new:
             grps = {h["grp"] for h in new}
             said = "、".join(h["zh"] for h in new)
-            if "deal" in grps:
+            if any(h["zh"] == "合并已完成" for h in new):
+                res.update(k="DEAL", zh="收购/合并已完成（股票注销或换成现金）" if (res["tone"] == "down" or zero)
+                           else "收购/合并已完成", tone="deal", conf="中")
+            elif "deal" in grps:
                 lab = ("公司被收购/合并（交出股份）" if res["tone"] == "down" or zero
                        else "参与收购/合并" if res["tone"] == "up" else "和收购/合并有关")
                 res.update(k="DEAL", zh=lab, tone="deal", conf="中")
@@ -257,6 +342,14 @@ def guess_f4(r: dict) -> dict:
           if isinstance(t, dict) and t.get("code") in ("P", "S") and _n(t.get("shares")) and _n(t.get("price"))]
     avg = (sum(s * p for s, p in pr) / sum(s for s, _ in pr)) if pr else None
     at = f"，均价约 ${avg:,.2f}" if avg else ""
+    veh = vehicle_reason((r.get("issuer") or {}).get("name"), net, after,
+                         *[t.get("shares") for t in r.get("txs") or [] if isinstance(t, dict)])
+    if "P" in codes and net > 0 and veh:
+        usd = _n(r.get("net_usd"))
+        return g("FUNDCALL", "向基金按承诺缴款",
+                 f"{veh}：这家其实是一只基金（多半是私募信贷 / BDC）。这次“买入”{money(usd) if usd else ''}"
+                 "多半是基金按约定向投资人要钱（capital call），它按承诺交钱——不是在市场上挑股票，"
+                 "但说明它在持续往这类资产里放钱。", "中", "up")
     if "P" in codes and net > 0:
         return g("BULL", "自己掏钱买入（看好）",
                  f"交易代码 P：真金白银买入 {shares(net)} 股{at}。这是最直接的看好信号"
@@ -320,18 +413,45 @@ def quarter_context(prev: dict, curr: dict) -> dict:
     return ctx
 
 
-def guess_13f(row: dict, ctx: dict, takeover=False) -> dict:
-    """row = build.diff() 的一行（pct 已按拆股调整），ctx = quarter_context()。takeover = 名单里其他持有它的基金同一季也都清仓了。"""
+def guess_13f(row: dict, ctx: dict, takeover=False, partial=(False, False), ipo=0) -> dict:
+    """row = build.diff() 的一行（pct 已按拆股调整），ctx = quarter_context()。
+
+    takeover = 名单里其他持有它的基金同一季也都清仓了；partial = (上季, 本季) 的 13F 是否有部分持仓申请保密；
+    ipo = 名单里同一季第一次报这只股票的基金有几家（之前谁的 13F 里都没有它），≥1 才有意义。
+    """
     t, p, w = row.get("t"), _n(row.get("pct")), _n(row.get("w"))
+    etf = is_etf(row.get("name"))
     if row.get("pc"):
         return g("OPTION", "期权（不一定代表方向）",
                  "看涨/看跌期权常被用来对冲，13F 里的“市值”是对应股票的市值，不代表它押了多少钱。", "弱", "flat")
+    if t == "SPLIT" and not row.get("split"):
+        return g("SPLIT", "多半是拆股/合股（倍数看不准）",
+                 "股数和每股价格反方向大幅变化（股数多了好几倍、价格少了好几倍，或者反过来）：多半是拆股或合股，"
+                 "但倍数说不准，所以加减了多少、金额都不估（宁缺毋错）。", "中", "flat")
     if t == "SPLIT":
         return g("SPLIT", "拆股/合股，不是买卖",
                  f"股数变成原来的 {row.get('split'):g} 倍、每股价格差不多变成 1/{row.get('split'):g}：是公司拆股或合股，基金没有买卖。",
                  "强", "flat")
     wp = (row["prev"] * row["pxp"] / ctx["tot_p"] * 100) if (row.get("pxp") and ctx.get("tot_p")) else None
     m, idx = ctx.get("median"), ctx.get("index_like")
+    if t == "EXIT" and partial[1]:
+        return g("UNKNOWN", "可能只是没公开",
+                 "本季的 13F 有一部分持仓申请了保密、没放进表里：这只“不见了”可能只是没公开，不一定是卖了。", "弱", "flat")
+    if t == "NEW" and partial[0]:
+        return g("UNKNOWN", "可能早就持有",
+                 "上季的 13F 有一部分持仓申请了保密：这只“新出现”可能上季就有，只是没公开。", "弱", "flat")
+    if etf and t in ("NEW", "EXIT"):
+        return g("ETF", "新买 ETF（整体配置）" if t == "NEW" else "卖光 ETF（整体配置）",
+                 "这是 ETF（一篮子股票）：买卖它通常是调整整体仓位或某个板块的比重，不是挑某一家公司。",
+                 "中", "up" if t == "NEW" else "down")
+    if t == "NEW" and ipo:
+        many = f"名单里有 {ipo} 家基金这一季第一次报这只股票，之前谁的 13F 里都没有它" if ipo >= 2 else \
+            "之前名单里谁的 13F 里都没有它（连什么都买一点的指数型基金也没有）"
+        return g("IPO", "新出现在美股名单里（新上市/改在美国挂牌）",
+                 f"{many}：多半是这一季才变成美国上市的股票——新上市的公司，或者外国大公司改成在美国直接挂牌"
+                 "（例如阿斯利康、道达尔）。13F 只报美国上市的股票，所以它可能早就持有（上市前投的、或在别的交易所买的），"
+                 "现在才出现在 13F 里，不一定是这季新买的。"
+                 + (f"现在占组合 {w:.2f}%。" if w is not None else ""), "中", "up")
     if t == "NEW":
         if idx and w is not None and w < 0.05:
             return g("INDEX", "新进的小仓位（多半跟指数）",
@@ -347,6 +467,11 @@ def guess_13f(row: dict, ctx: dict, takeover=False) -> dict:
         if idx and wp is not None and wp < 0.05:
             return g("INDEX", "清掉小仓位（多半跟指数）",
                      f"上季只占组合 {wp:.3f}%：多半是被剔除出指数或公司被收购，不代表看法。", "弱", "flat")
+        if idx and wp is not None and wp >= 0.1:
+            return g("EXIT", "整只卖光一家大公司（指数型基金少见）",
+                     f"上季还占组合 {wp:.2f}%。什么都买一点的基金很少把一家大公司整个卖光，常见原因是："
+                     "被道德/责任投资规则排除（例如挪威基金有道德委员会，会公布排除名单），或者公司被收购、换了代码。值得查一下新闻。",
+                     "弱", "down")
         if wp is not None and wp >= 0.5:
             return g("EXIT", "清掉重仓股", f"上季还占组合 {wp:.2f}%，这季全部卖光：不再看好，或者获利了结。", "中", "down")
         return g("EXIT", "清仓", "这季全部卖光（也可能是公司被收购，看新闻确认）。", "弱", "down")
@@ -360,6 +485,10 @@ def guess_13f(row: dict, ctx: dict, takeover=False) -> dict:
         return g("FLOW", "跟着整体一起变",
                  f"这只 {p:+.1f}%{split_note}，而这一季它大部分股票的股数都变了约 {m:+.1f}%："
                  "是整体资金进出或按比例调仓，不是专门看好/看淡这只。", "中", "flat")
+    if etf:
+        return g("ETF", "加仓 ETF（整体配置）" if t == "ADD" else "减仓 ETF（整体配置）",
+                 f"股数 {p:+.0f}%。这是 ETF（一篮子股票）：买卖它通常是调整整体仓位或某个板块的比重，不是挑某一家公司。",
+                 "中", "up" if t == "ADD" else "down")
     pxc, pxp = _n(row.get("px")), _n(row.get("pxp"))
     chg = (pxc / pxp - 1) if (pxc and pxp and 0.2 <= pxc / pxp <= 5) else None
     keep = (wp and w is not None and abs(w / wp - 1) <= 0.2)
@@ -371,6 +500,9 @@ def guess_13f(row: dict, ctx: dict, takeover=False) -> dict:
     if t == "ADD" and chg is not None and chg <= -0.2 and keep:
         return g("REBAL", "跌多了补一点（再平衡）",
                  f"股价跌了 {-chg:.0%}，它多买 {p:.0f}%，让比重保持在约 {w:.2f}%：按比例补仓/逢低买入。", "中", "up")
+    if t == "ADD" and p >= 1000:
+        return g("NEWBUY", "从几乎没有到大笔持有（看好）",
+                 f"原来只有 {shares(row.get('prev'))} 股，现在 {shares(row.get('curr'))} 股：等于新买了一大笔。", "中", "up")
     if t == "ADD":
         big = p >= 50 or (rel is not None and rel >= 30)
         return g("BULL", "大幅加仓（看好）" if big else "加仓（看好）",
@@ -383,10 +515,43 @@ def guess_13f(row: dict, ctx: dict, takeover=False) -> dict:
     return g("UNKNOWN", "看不出", "", "—", "flat")
 
 
+def apply_swaps(rows: list[dict]) -> int:
+    """同一季、同一家公司（名字认）有几行一增一减：多半是换了证券代码（公司重组、合股）或换成另一类股票。
+
+    合起来净额不到最大那一笔的 30%：几行都改成“换代码/换类别”，不当成买卖；否则只在理由里补一句合起来的净额。
+    返回改了几行。
+    """
+    groups: dict[str, list[dict]] = {}
+    for r in rows:
+        if not r.get("pc") and _n(r.get("est")) is not None and name_key(r.get("name")):
+            groups.setdefault(name_key(r.get("name")), []).append(r)
+    n = 0
+    for grp in groups.values():
+        if len(grp) < 2 or not (any(r["est"] > 0 for r in grp) and any(r["est"] < 0 for r in grp)):
+            continue
+        net = sum(r["est"] for r in grp)
+        big = max(abs(r["est"]) for r in grp)
+        lines = "、".join(f"{(r.get('name') or '')[:30]}（{r['cusip']}）{money(r['est'], True)}" for r in grp)
+        if abs(net) <= 0.3 * big:
+            for r in grp:
+                r["guess"] = g("SWAP", "换了代码/换了股票类别，不是买卖",
+                               f"同一家公司这一季有 {len(grp)} 行一增一减：{lines}，合起来净 {money(net, True)}。"
+                               "多半是公司重组、合股换了新代码，或者换成同一家公司的另一类股票（例如 Alphabet 的 A 股和 C 股）。",
+                               "中", "flat")
+                n += 1
+        else:
+            for r in grp:
+                r["guess"]["why"] += f" 同一家公司还有另一行反方向变了（{lines}），合起来净 {money(net, True)}。"
+    return n
+
+
+NOT_TRADES = ("IPO", "SWAP", "SPLIT", "OPTION", "TAKEOVER")    # 估算金额不代表它这季主动买卖了多少
+
+
 def excess_usd(row: dict, ctx: dict):
     """比“跟着整体一起变”多买（正）或少买（负）的估算金额：用来找它专门挑出来的股票。"""
     est = _n(row.get("est"))
-    if est is None or row.get("pc") or row.get("t") == "SPLIT":
+    if est is None or row.get("pc") or row.get("t") == "SPLIT" or (row.get("guess") or {}).get("k") in NOT_TRADES:
         return None
     m = ctx.get("median")
     if row.get("t") in ("NEW", "EXIT") or m is None or not row.get("prev"):
@@ -398,7 +563,8 @@ def excess_usd(row: dict, ctx: dict):
 def quarter_summary(ctx: dict, rows: list[dict]) -> str:
     """一季一句话：整体是新钱进来还是在撤，净买卖多少，组合市值变化里多少是股价带来的。"""
     stock = [r for r in rows if not r.get("pc")]
-    net = sum(r["est"] for r in stock if _n(r.get("est")) is not None)
+    net = sum(r["est"] for r in stock if _n(r.get("est")) is not None and (r.get("guess") or {}).get("k") not in NOT_TRADES)
+    newly = sum(r["est"] for r in stock if (r.get("guess") or {}).get("k") == "IPO" and _n(r.get("est")))
     parts = []
     m = ctx.get("median")
     if m is not None and (ctx.get("index_like") or max(ctx.get("up_share") or 0, ctx.get("down_share") or 0) >= 0.6):
@@ -415,12 +581,13 @@ def quarter_summary(ctx: dict, rows: list[dict]) -> str:
     dv = (ctx.get("tot_c") or 0) - (ctx.get("tot_p") or 0)
     if ctx.get("tot_p"):
         parts.append(f"美股组合市值 {money(ctx['tot_p'])} → {money(ctx['tot_c'])}"
-                     f"（自己买卖约 {money(net, True)}，股价涨跌约 {money(dv - net, True)}）")
+                     f"（自己买卖约 {money(net, True)}，股价涨跌约 {money(dv - net - newly, True)}"
+                     + (f"，新出现在美股名单里的约 {money(newly)}" if newly else "") + "）")
     return "；".join(parts) + "。"
 
 
 # ======================= 一家基金的画像 =======================
-def fund_story(fund: dict, own: list[dict], ins: list[dict], quarters: list[dict], today, q_latest=None) -> dict:
+def fund_story(fund: dict, own: list[dict], ins: list[dict], quarters: list[dict], today, q_latest=None, held=()) -> dict:
     """几句大白话：它是什么风格、最近一年在净买还是净卖、专门加码/减了哪些、有没有收购相关的动作。
 
     own / ins = 这家基金的 13D/G、Form 4 行（已带 guess）；quarters = 这家基金每季的 13F 对比（旧→新）。
@@ -429,9 +596,12 @@ def fund_story(fund: dict, own: list[dict], ins: list[dict], quarters: list[dict
     cutoff = (today - dt.timedelta(days=365)).isoformat()
     points: list[str] = []
     one: list[str] = []
-    q4 = quarters[-4:]
     if quarters:
         last = quarters[-1]
+        start = dt.date.fromisoformat(last["period"]) - dt.timedelta(days=366)
+        q4 = [q for q in quarters if dt.date.fromisoformat(q["prev"]) >= start] or quarters[-1:]
+        days = (dt.date.fromisoformat(last["period"]) - dt.date.fromisoformat(q4[0]["prev"])).days
+        span = "最近一年" if days >= 330 else f"最近 {max(1, round(days / 91.3))} 个季度"
         c = last["ctx"]
         pts = f"最新 13F（{last['period']} 季末）：持有 {c['n_pos']} 只美股，市值 {money(c['tot_c'])}"
         if c.get("top10") is not None and c["n_pos"] > 10:
@@ -443,16 +613,20 @@ def fund_story(fund: dict, own: list[dict], ins: list[dict], quarters: list[dict
         points.append(pts + "。")
         net = sum(q["net"] for q in q4)
         v0, v1 = q4[0]["ctx"]["tot_p"], q4[-1]["ctx"]["tot_c"]
-        points.append(f"最近 {len(q4)} 个季度（{q4[0]['prev']} → {q4[-1]['period']}）：估算自己净{'买入' if net >= 0 else '卖出'}"
+        points.append(f"{span}（{q4[0]['prev']} → {q4[-1]['period']}）：估算自己净{'买入' if net >= 0 else '卖出'}"
                       f" {money(abs(net))}；美股组合市值 {money(v0)} → {money(v1)}，其余变化来自股价涨跌。")
         idx = last["ctx"]["index_like"]
         agg: dict[str, list] = {}
+        etf_net = 0.0
         for q in q4:
             for r in q.get("_rows") or []:
                 v = _n(r.get("xs") if idx else r.get("est"))
-                if r.get("pc") or not v:
+                if r.get("pc") or not v or (r.get("guess") or {}).get("k") in NOT_TRADES:
                     continue
-                a = agg.setdefault(r["cusip"], [r.get("name") or r["cusip"], 0])
+                if is_etf(r.get("name")):
+                    etf_net += _n(r.get("est")) or 0
+                    continue
+                a = agg.setdefault(name_key(r.get("name")) or r["cusip"], [r.get("name") or r["cusip"], 0])
                 a[1] += v
         ranked = sorted(agg.values(), key=lambda x: x[1])
         lab = "比整体多买得最多" if idx else "加得最多"
@@ -462,7 +636,17 @@ def fund_story(fund: dict, own: list[dict], ins: list[dict], quarters: list[dict
             points.append(f"{lab}：" + "、".join(ups) + "。")
         if downs:
             points.append(("比整体少买/卖得最多：" if idx else "减得最多：") + "、".join(downs) + "。")
-        span = "最近一年" if len(q4) >= 4 else f"最近 {len(q4)} 个季度"
+        fresh: dict[str, list] = {}
+        for q in q4:
+            for r in q.get("_rows") or []:
+                if (r.get("guess") or {}).get("k") == "IPO" and _n(r.get("value")):
+                    fresh.setdefault(name_key(r.get("name")) or r["cusip"], [r.get("name") or r["cusip"], r["value"]])
+        if fresh:
+            top = sorted(fresh.values(), key=lambda x: -x[1])[:4]
+            points.append("新出现在美股名单里（新上市或改在美国挂牌，可能早就持有，不算进上面的买卖）："
+                          + "、".join(f"{n}（{money(v)}）" for n, v in top) + "。")
+        if abs(etf_net) >= max(1e7, 0.002 * (v1 or 0)):
+            points.append(f"另外 ETF（一篮子股票）净{'买入' if etf_net > 0 else '卖出'}约 {money(abs(etf_net))}：这是调整整体仓位，不是挑股票。")
         one.append(f"{span}整体在净{'买入' if net >= 0 else '卖出'}美股（约 {money(abs(net))}）")
         if ups:
             one.append(f"重点加码 {ranked[-1][0]}")
@@ -471,6 +655,9 @@ def fund_story(fund: dict, own: list[dict], ins: list[dict], quarters: list[dict
                       f"市值 {money(q_latest.get('value'))}），要等下一期才能比出加减仓。")
     else:
         points.append("这家基金不交 13F（看不到它全部的美股持仓），只能从大股东公告（13D/13G）和 Form 4 看它的大笔动作。")
+    if held:
+        points.append(f"注意：它有 {len(held)} 个季度的 13F 申请了保密（{'、'.join(h['period'] for h in held)} 季末），"
+                      "那几季的持仓表是空的，通常约一年后才补公布；所以季度对比有时是隔半年比的。")
 
     recent = [r for r in own if (r.get("event_date") or r.get("fd") or "") >= cutoff]
     if recent:
@@ -480,7 +667,8 @@ def fund_story(fund: dict, own: list[dict], ins: list[dict], quarters: list[dict
             return list(dict.fromkeys((r.get("issuer") or {}).get("name") or "?"
                                       for r in recent if (r.get("guess") or {}).get("k") == k))[:4]
         deal, infl = names("DEAL"), names("INFLUENCE")
-        txt = f"近一年大股东公告 {len(recent)} 份：看好/加码 {ups} 次、减持/退出 {dns} 次"
+        calls = sum(1 for r in recent if (r.get("guess") or {}).get("k") == "FUNDCALL")
+        txt = f"近一年大股东公告 {len(recent)} 份：看好/加码 {ups} 次（其中 {calls} 次是投钱进私募信贷/基金）、减持/退出 {dns} 次"             if calls else f"近一年大股东公告 {len(recent)} 份：看好/加码 {ups} 次、减持/退出 {dns} 次"
         if deal:
             txt += f"；{'、'.join(deal)} 的 13D 原文提到收购/合并"
             one.append(f"{deal[0]} 有收购/合并相关的动作")
@@ -498,7 +686,9 @@ def fund_story(fund: dict, own: list[dict], ins: list[dict], quarters: list[dict
     if r4:
         buy = sum(1 for r in r4 if (r.get("guess") or {}).get("k") == "BULL")
         sell = sum(1 for r in r4 if (r.get("guess") or {}).get("k") in ("TRIM", "BEAR", "EXIT"))
-        points.append(f"近一年 Form 4 {len(r4)} 份：市场买入 {buy} 次、市场卖出 {sell} 次。")
+        calls4 = sum(1 for r in r4 if (r.get("guess") or {}).get("k") == "FUNDCALL")
+        points.append(f"近一年 Form 4 {len(r4)} 份：市场买入 {buy} 次、卖出 {sell} 次"
+                      + (f"、向私募信贷/基金缴款 {calls4} 次（按承诺出资，不是挑股票）" if calls4 else "") + "。")
     if not one:
         one.append("最近一年没有看到它在美股的大动作" if (own or ins or quarters) else "还没有数据")
     return {"one": "，".join(one) + "。", "points": points}

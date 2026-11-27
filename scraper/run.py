@@ -33,7 +33,7 @@ from sec import (TICKERS_URL, Budget, Sec, SecBlocked, base_url, index_html_url,
 from store import num  # noqa: E402
 from xmlutil import norm_cik  # noqa: E402
 
-PARSER_VERSION = 1          # 改了解析规则就加 1：已解析的申报会全部重读一遍
+PARSER_VERSION = 2          # 改了解析规则就加 1：已解析的申报会全部重读一遍（2：13F 记下“申请保密”和封面上的持仓数）
 MAX_TRIES = 3
 BACKFILL_DAYS = 730         # 13D/13G/Form 4 往回补两年
 BACKFILL_13F_DAYS = 560     # 13F 往回补约六个季度（数据量大，够算环比和看趋势）
@@ -230,7 +230,7 @@ def fetch_13f(sec: Sec, ref: dict) -> dict:
     return {
         "period": period.isoformat(), "fd": ref["fd"], "acc": ref["acc"],
         "amend": cover.is_amendment, "amend_type": cover.amendment_type, "report_type": cover.report_type,
-        "skipped": skipped,
+        "skipped": skipped, "conf": cover.confidential, "entries": cover.entry_total,
         "lines": [[x.cusip, x.issuer_name[:80], x.title_of_class[:30], x.put_call, x.share_type,
                    num(x.shares), num(x.value_usd)] for x in lines],
     }
@@ -333,7 +333,8 @@ def clean_13f(f) -> dict | None:
                       ln[3] if ln[3] in ("PUT", "CALL") else "", ln[4] if ln[4] in ("SH", "PRN") else "SH", sh, val])
     return {"period": _date(f["period"]), "fd": _date(f.get("fd")) or "", "acc": _str(f.get("acc"), 25),
             "amend": f.get("amend") is True, "amend_type": _str(f.get("amend_type"), 20),
-            "report_type": _str(f.get("report_type"), 40), "skipped": _num(f.get("skipped")) or 0, "lines": lines}
+            "report_type": _str(f.get("report_type"), 40), "skipped": _num(f.get("skipped")) or 0,
+            "conf": f.get("conf") is True, "entries": int(f["entries"]) if _num(f.get("entries")) else None, "lines": lines}
 
 
 def clean_filing(v) -> dict | None:

@@ -25,6 +25,7 @@ class CoverPage:
     manager_name: str | None
     entry_total: int | None
     value_total: Decimal | None
+    confidential: bool = False          # isConfidentialOmitted：有持仓申请保密、没放进持仓表
 
 
 @dataclass
@@ -58,6 +59,7 @@ def parse_cover(xml: str | bytes) -> CoverPage:
         manager_name=text_of(root, "filingManager", "name"),
         entry_total=int(entry_total) if entry_total and entry_total.isdigit() else None,
         value_total=to_decimal(text_of(root, "tableValueTotal")),
+        confidential=(text_of(root, "isConfidentialOmitted") or "").lower() in ("true", "y", "1"),
     )
 
 
