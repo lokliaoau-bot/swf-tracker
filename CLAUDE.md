@@ -22,14 +22,16 @@
 | 文件 | 内容 |
 | --- | --- |
 | `scraper/run.py` | 主程序：`sanitize`（读进来先洗）→ 每个 CIK 拉 submissions（`list_filings`，第一次见到的 CIK 用 `verify_cik` 核对登记名）→ 新申报排队（13D/G → Form 4 → 13F，同类先新后旧）→ `fetch_13` / `fetch_4` / `fetch_13f` → `check_owner`（正文里的申报人 CIK 核对）→ `finish` 存盘 + `build.build_all` |
-| `scraper/build.py` | 每次从全部存储重新算：`ownership_rows`（13D/G 和上一份比，`classify`）、`insider_rows`（Form 4）、`effective` / `diff` / `quarter_views`（13F 两期对比）、`price_index` / `ref_price`（估算用的参考价） |
+| `scraper/build.py` | 每次从全部存储重新算：`ownership_rows`（13D/G 和上一份比，`classify`，拆股识别）、`insider_rows`（Form 4）、`effective` / `diff`（13F 两期对比，拆股先调整）/ `quarter_history`（每两期相邻的对比 + 推测，时间线用）/ `quarter_views`（最新一期明细）、`price_index` / `ref_price`（估算用的参考价） |
+| `scraper/insight.py` | **推测“它在做什么”**：`guess_13` / `guess_f4` / `guess_13f`（每一笔的推测 k/zh/why/conf/tone）、`deal_hits`（13D 第 4 项里的收购/派董事/认购说法，跳过否定句）、`quarter_context`（整体股数变化中位数，分辨“跟整体走”和“专门加码”）、`split_factor`（拆股）、`fund_story`（每家基金的画像）。规则的大白话版在 `index.html` 的“这些推测是怎么算的”，两边一起改 |
 | `scraper/sec.py` | SEC 客户端：UA 必填、每秒 8 次、429/5xx 退避、403 抛 `SecBlocked` 整轮停、非 JSON 抛 `SecBadResponse`（当临时故障）；`Budget`（单次 20 分钟 / 6000 次请求） |
 | `scraper/schedule13.py` `form13f.py` `form4.py` `xmlutil.py` | 解析器。13D 和 13G 的 XML 标签名不一样，对照表在 `schedule13.py` 文件头 |
 | `scraper/store.py` | JSON 读写：读不出另存 `*.bad.json`；不写 NaN；先写临时文件再改名 |
 | `scraper/funds.json` | 名单（改名单只改这里） |
-| `index.html` | 单文件网页，原生 JS。全部用 `textContent`；`safeUrl` 只放行 sec.gov |
+| `index.html` | 单文件网页，原生 JS。**每家基金一页**（网址 `#/PIF`；顶上切换条、‹ › 按钮、方向键、手机左右滑动）：画像 + 按月分组的时间线（13D/G、Form 4、每季 13F 都带推测）；原来的三个页签收在“详细数据”里，跟着当前页的基金筛选。全部用 `textContent`；`safeUrl` 只放行 sec.gov |
 | `tests/test_run.py` | 全流程（假 SEC：`tests/conftest.py` 的 `FakeSEC`） |
 | `tests/test_robust.py` | 坏数据、SEC 维护页、随机损坏 150 次 |
+| `tests/test_insight.py` | 推测规则、拆股、跟整体走 vs 专门加码、收购迹象、画像 |
 | `tests/frontend_check.py` | Playwright 网页检查（`/usr/local/bin/python3 tests/frontend_check.py`） |
 
 ## 数据文件（`data/`）
@@ -41,7 +43,7 @@
 | `13f/{基金}.json` | 每份 13F 的持仓行 `[cusip, 名称, 类别, PUT/CALL, SH/PRN, 股数, 市值美元]` |
 | `state.json` | 已核对的 CIK（`verified`）、已补过的分页（`pages_done`）、`last_success_at` |
 | `tickers.json` | 发行人 CIK → 股票代码（SEC 官方表） |
-| `view.json` | 网页用：基金汇总、13D/G 事件（带环比和估算）、Form 4、最后一次运行的提醒 |
+| `view.json` | 网页用（schema 2）：基金汇总（含 `story` 画像、`quarters` 每季 13F 对比和值得注意的动作）、13D/G 事件（带环比、估算、`guess` 推测）、Form 4（带 `guess`）、最后一次运行的提醒 |
 | `q/{基金}.json` | 网页点开某家基金 13F 时才读：两期全部变化 + 最新持仓 |
 
 版本号：改了解析规则加 `PARSER_VERSION`（已解析的全部重读）；只改 `build.py` 不用加（每次运行都重算）。
@@ -54,6 +56,10 @@ python -m pytest -q                         # 全部离线
 python -m pyflakes scraper tests
 /usr/local/bin/python3 tests/frontend_check.py   # 需要 playwright + chromium
 ```
+用户的 Windows 电脑（`D:\CLAUDE CODE\swf-tracker`）：已有 `.venv`（含 pytest、pyflakes、playwright + chromium），
+命令前加 `PYTHONUTF8=1`（否则测试读中文文件会按 GBK 解码报错），例如 `PYTHONUTF8=1 .venv/Scripts/python -m pytest -q`。
+gh 在 `C:\Users\Administrator\AppData\Local\Programs\gh\bin\gh.exe`（不在 PATH），已登录 lokliaoau-bot。
+本仓库的 git 身份用 GitHub 的 noreply 邮箱（公开仓库，不暴露真实邮箱）。
 沙箱一般连不上 SEC。看真实数据：在测试分支上触发 `scrape.yml`（`workflow_dispatch`，`{"ref":"dev-xxx"}`），数据会提交回那个分支，再拉下来看。
 
 ## 当前进度（每次更新这里）
@@ -62,9 +68,11 @@ python -m pyflakes scraper tests
 
 ### 进行中：第一版上线（2026-11-27）
 - [x] 代码、离线测试（第一轮正确性、第二轮异常和边界）。这些是在 claude.ai 的聊天环境里做的，以 `swf-tracker.bundle` 交给 Claude Code
-- [ ] 推到 GitHub：`git clone swf-tracker.bundle swf-tracker` → `git remote set-url origin https://github.com/lokliaoau-bot/swf-tracker.git`
-      → `git push -u origin main` → `git push -u origin dev-r1`（先推 main：按钮要求工作流在默认分支上）
-- [ ] 确认仓库 Settings → Actions → General → Workflow permissions = **Read and write**（否则数据推不回来）；Secret `SEC_USER_AGENT` 已存在
+- [x] 推到 GitHub（2026-11-27）：仓库原来不存在，按用户要求由 Claude Code 用 gh 建成**公开**仓库，先推 main 再推 dev-r1
+- [ ] Secret `SEC_USER_AGENT`：用户自己存（隐私插件不让 AI 把邮箱发出去）。`gh secret list` 能看到名字就算存好了
+- [ ] Workflow permissions：仓库默认是 read，但 `scrape.yml` 自己声明了 `contents: write`，应该够用；第一次真实运行时看数据能不能推回来
+- [x] 新功能（用户 2026-11-27 要求）：每家基金一页、页数切换要简单、按时间列出加减仓、推测它在做什么（看好/调仓/为了收购）。
+      `insight.py` + `build.quarter_history` + 网页改版；离线测试 43 个、网页检查 47 项通过。顺手修了 13F 和 13D/G 把拆股当成大笔买入的问题
 - [ ] 第三轮：在 `dev-r1` 上触发 `scrape.yml`（Actions 页面 → scrape-swf → Run workflow → 选 dev-r1，或 `gh workflow run scrape.yml --ref dev-r1`），
       第一次补两年历史约 5–15 分钟；可能要点两次（单次上限 20 分钟）
 - [ ] 拉下 `dev-r1` 的 `data/` 逐条看：`view.json` 的 `last_run.errors` 应为空或只有“再点一次”；

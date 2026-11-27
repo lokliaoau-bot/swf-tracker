@@ -11,11 +11,13 @@ from __future__ import annotations
 import datetime as dt
 import math
 
+import insight
 import store
 
 DIR_ZH = {
     "NEW": "新进（首次超过5%）", "UP": "增持", "DOWN": "减持", "BELOW5": "降到5%以下（不再是大股东）",
     "PASSIVE": "股数没变，比例变了（公司股本变化）", "SAME": "持股不变（例行更新）", "UNKNOWN": "看不出方向（缺上一份）",
+    "SPLIT": "拆股/合股（股数变了，比例没变）",
 }
 TONE = {"NEW": "up", "UP": "up", "DOWN": "down", "BELOW5": "down"}
 F4_CODES = {
@@ -24,7 +26,8 @@ F4_CODES = {
 }
 PRICE_WINDOW_DAYS = 200
 CHANGE_TYPES = ("NEW", "ADD", "TRIM", "EXIT")
-CT_ZH = {"NEW": "新建仓", "ADD": "加仓", "TRIM": "减仓", "EXIT": "清仓"}
+CT_ZH = {"NEW": "新建仓", "ADD": "加仓", "TRIM": "减仓", "EXIT": "清仓", "SPLIT": "拆股"}
+NOTABLE = 12                # 每季时间线上列出的“值得注意的动作”最多几笔
 
 
 def _f(x):
@@ -82,28 +85,39 @@ def effective(filings: dict) -> dict[str, dict]:
 
 
 def diff(prev: dict, curr: dict) -> list[dict]:
+    """两期对比。拆股/合股（股数 ×k、每股价格 ÷k）先按倍数调整再比，纯拆股记作 SPLIT，不估金额。"""
     total = sum(v[2] for k, v in curr.items() if k[1] == "")
     rows = []
     for k in set(prev) | set(curr):
         np_, sp, vp = prev.get(k, ["", 0.0, 0.0])
         nc, sc, vc = curr.get(k, ["", 0.0, 0.0])
-        d = sc - sp
+        pxp = (vp / sp) if (sp and vp) else None
+        pxc = (vc / sc) if (sc and vc) else None
+        split = None
+        if sp > 0 and sc > 0 and k[1] == "":
+            split = insight.split_factor(sc / sp, (pxc / pxp) if (pxc and pxp) else None)
+        base = sp * (split or 1)
+        d = sc - base
         if sp == 0 and sc > 0:
             t = "NEW"
         elif sc == 0 and sp > 0:
             t = "EXIT"
+        elif split and abs(d) <= 0.005 * base:
+            t = "SPLIT"
         elif d > 0:
             t = "ADD"
         elif d < 0:
             t = "TRIM"
         else:
             continue
-        px = (vc / sc) if sc else ((vp / sp) if sp else None)
+        px = pxc or pxp
         rows.append({
             "cusip": k[0], "pc": k[1], "name": nc or np_, "t": t, "prev": sp, "curr": sc, "d": d,
-            "pct": round(d / sp * 100, 1) if sp else None, "value": vc,
-            "px": round(px, 4) if px else None, "est": round(d * px) if px else None,
+            "pct": round(d / base * 100, 1) if base else None, "value": vc,
+            "px": round(px, 4) if px else None, "pxp": round(pxp, 4) if pxp else None,
+            "est": round(d * px) if (px and t != "SPLIT") else None,
             "w": round(vc / total * 100, 3) if (total and k[1] == "") else None,
+            "split": split,
         })
     rows.sort(key=lambda r: abs(r["est"] or 0), reverse=True)
     return rows
@@ -128,11 +142,11 @@ def ref_price(idx, cusip, when: dt.date | None):
     return best if abs((best[0] - when).days) <= PRICE_WINDOW_DAYS else None
 
 
-def quarter_views(funds_cfg, h13f) -> tuple[dict, dict]:
+def quarter_views(funds_cfg, effs, hist) -> tuple[dict, dict]:
     summary, full = {}, {}
     for f in funds_cfg:
         code = f["code"]
-        eff = effective(((h13f.get(code) or {}).get("filings")) or {})
+        eff = effs.get(code) or {}
         periods = sorted(eff)
         if not periods:
             continue
@@ -144,17 +158,79 @@ def quarter_views(funds_cfg, h13f) -> tuple[dict, dict]:
         rows = []
         if len(periods) >= 2:
             prev = periods[-2]
-            rows = diff(eff[prev], eff[latest])
+            rows = hist[code][-1]["_rows"]
             s["prev"] = prev
             s["counts"] = {t: sum(1 for r in rows if r["t"] == t and r["pc"] == "") for t in CHANGE_TYPES}
             s["buy"] = round(sum(r["est"] for r in rows if r["pc"] == "" and (r["est"] or 0) > 0))
             s["sell"] = round(-sum(r["est"] for r in rows if r["pc"] == "" and (r["est"] or 0) < 0))
             s["top"] = [r for r in rows if r["pc"] == ""][:12]
         summary[code] = s
-        full[code] = {"fund": code, "period": latest, "prev": s["prev"], "rows": rows,
+        full[code] = {"fund": code, "period": latest, "prev": s["prev"],
+                      "rows": [{k: v for k, v in r.items() if k != "guess"}
+                               | ({"g": {x: r["guess"][x] for x in ("k", "zh", "tone")}} if r.get("guess") else {})
+                               for r in rows],
                       "holdings": sorted(({"cusip": k[0], "pc": k[1], "name": v[0], "shares": v[1], "value": v[2]}
                                           for k, v in eff[latest].items()), key=lambda r: -r["value"])}
     return summary, full
+
+
+def period_dates(filings: dict) -> dict[str, str]:
+    """每一期 13F 第一次公布的日期（最早那份的申报日）。"""
+    out: dict[str, str] = {}
+    for f in (filings or {}).values():
+        if isinstance(f, dict) and _d(f.get("period")) and _d(f.get("fd")):
+            p, fd = f["period"], str(f["fd"])[:10]
+            out[p] = min(out.get(p, fd), fd)
+    return out
+
+
+def quarter_history(funds_cfg, h13f, effs) -> dict[str, list[dict]]:
+    """每家基金、每两期相邻的 13F：整体情况 + 每只股票的推测 + 值得注意的几笔（旧 → 新）。"""
+    out: dict[str, list[dict]] = {}
+    for f in funds_cfg:
+        code = f["code"]
+        eff = effs.get(code) or {}
+        periods = sorted(eff)
+        fds = period_dates(((h13f.get(code) or {}).get("filings")) or {})
+        qs = []
+        for p0, p1 in zip(periods, periods[1:]):
+            prev, curr = eff[p0], eff[p1]
+            ctx = insight.quarter_context(prev, curr)
+            rows = diff(prev, curr)
+            others = [(effs[o][p0], effs[o][p1]) for o in effs if o != code and p0 in effs[o] and p1 in effs[o]]
+            for r in rows:
+                key = (r["cusip"], r["pc"])
+                gone = False
+                if r["t"] == "EXIT" and not r["pc"]:
+                    held = [o1 for o0, o1 in others if (o0.get(key) or [0, 0])[1] > 0]
+                    gone = bool(held) and all((o1.get(key) or [0, 0])[1] == 0 for o1 in held)
+                r["guess"] = insight.guess_13f(r, ctx, takeover=gone)
+                r["xs"] = insight.excess_usd(r, ctx)
+            stock = [r for r in rows if not r["pc"]]
+            noise = ("FLOW", "INDEX", "SPLIT")
+            if ctx["index_like"]:
+                def rank(r):
+                    return abs(r["xs"] or 0)
+            else:
+                def rank(r):
+                    return abs(r["est"] or 0)
+            notable = sorted((r for r in rows if r["guess"]["k"] not in noise), key=rank, reverse=True)[:NOTABLE]
+            buy = round(sum(r["est"] for r in stock if (r["est"] or 0) > 0))
+            sell = round(-sum(r["est"] for r in stock if (r["est"] or 0) < 0))
+            qs.append({
+                "period": p1, "prev": p0, "fd": fds.get(p1), "ctx": ctx,
+                "counts": {t: sum(1 for r in stock if r["t"] == t) for t in CHANGE_TYPES},
+                "buy": buy, "sell": sell, "net": buy - sell, "one": insight.quarter_summary(ctx, rows),
+                "n_flow": sum(1 for r in stock if r["guess"]["k"] == "FLOW"),
+                "n_index": sum(1 for r in stock if r["guess"]["k"] == "INDEX"),
+                "n_split": sum(1 for r in stock if r["t"] == "SPLIT"),
+                "n_moves": len(rows), "n_rest": len(rows) - len(notable),
+                "moves": [{k: r[k] for k in ("cusip", "pc", "name", "t", "prev", "curr", "d", "pct", "est", "xs", "w",
+                                             "split", "guess")} for r in notable],
+                "_rows": rows,
+            })
+        out[code] = qs
+    return out
 
 
 # ======================= 13D / 13G =======================
@@ -186,7 +262,7 @@ def classify(sh, pct, psh, ppct, amend):
     return ("UP" if d_pct > 0 else "DOWN" if d_pct < 0 else "SAME"), d_sh, d_pct
 
 
-def ownership_rows(events: dict, tickers: dict, pidx, fund_names: dict) -> list[dict]:
+def ownership_rows(events: dict, tickers: dict, pidx, fund_names: dict, caps: dict | None = None) -> list[dict]:
     # 同一家公司：有的申报写了公司编号（CIK），有的旧式申报只读出证券代码（CUSIP）。
     # 先从“两样都有”的申报里学到 CUSIP→CIK 的对应，再统一用 CIK 当键，这样新旧申报能接上。
     cusip_cik = {}
@@ -210,9 +286,15 @@ def ownership_rows(events: dict, tickers: dict, pidx, fund_names: dict) -> list[
         prev = last.get(key)
         psh, ppct = (prev["shares"], prev["pct"]) if prev else (None, None)
         dirn, d_sh, d_pct = classify(sh, pct, psh, ppct, bool(e.get("amend")))
+        split = None
+        if dirn in ("UP", "DOWN") and psh and sh and pct is not None and ppct is not None \
+                and abs(pct - ppct) <= max(0.3, 0.05 * ppct):
+            split = insight.split_factor(sh / psh, None, tol=0.01)
+            if split:
+                dirn = "SPLIT"
         cusip = iss.get("cusip")
         est = None
-        rp = ref_price(pidx, cusip, when if when != dt.date.min else None)
+        rp = ref_price(pidx, cusip, when if when != dt.date.min else None) if dirn != "SPLIT" else None
         if rp:
             p_date, px, src = rp
             base = d_sh if d_sh is not None else (sh if dirn == "NEW" else None)
@@ -233,9 +315,14 @@ def ownership_rows(events: dict, tickers: dict, pidx, fund_names: dict) -> list[
                         for p in (e.get("persons") or [])[:8] if isinstance(p, dict)],
             "purpose": _s(e.get("text"), 1500) if e.get("kind") == "13D" and e.get("structured") else None,
             "index_url": _s(e.get("index_url"), 300), "doc_url": _s(e.get("doc_url"), 300),
+            "split": split,
         })
+        row = rows[-1]
+        row["guess"] = insight.guess_13(row, (caps or {}).get(e.get("fund")), (prev or {}).get("hits") or ())
         if sh is not None or pct is not None:
-            last[key] = {"shares": sh, "pct": pct, "fd": fd, "form": e.get("form")}
+            hits = [h["zh"] for h in row["guess"].get("hits") or []]
+            last[key] = {"shares": sh, "pct": pct, "fd": fd, "form": e.get("form"),
+                         "hits": sorted(set(hits) | set((prev or {}).get("hits") or []))}
     rows.sort(key=lambda r: (r["fd"], r["acc"]), reverse=True)
     return rows
 
@@ -267,6 +354,7 @@ def insider_rows(events: dict, tickers: dict) -> list[dict]:
                     for t in txs[:30]],
             "index_url": _s(e.get("index_url"), 300),
         })
+        rows[-1]["guess"] = insight.guess_f4(rows[-1])
     rows.sort(key=lambda r: (r["fd"] or "", r["acc"]), reverse=True)
     return rows
 
@@ -274,28 +362,39 @@ def insider_rows(events: dict, tickers: dict) -> list[dict]:
 # ======================= 汇总 =======================
 def build_all(P, funds_cfg, events, h13f, tickers, filings, state, run_info) -> dict:
     names = {f["code"]: f.get("zh", f["code"]) for f in funds_cfg}
+    caps = {f["code"]: _f(f.get("cap_pct")) for f in funds_cfg if _f(f.get("cap_pct"))}
     pidx = price_index(h13f)
-    own = ownership_rows(events, tickers, pidx, names)
+    own = ownership_rows(events, tickers, pidx, names, caps)
     ins = insider_rows(events, tickers)
-    qsum, qfull = quarter_views(funds_cfg, h13f)
+    effs = {f["code"]: effective(((h13f.get(f["code"]) or {}).get("filings")) or {}) for f in funds_cfg}
+    hist = quarter_history(funds_cfg, h13f, effs)
+    qsum, qfull = quarter_views(funds_cfg, effs, hist)
+    today = _d(run_info.get("finished_at")) or dt.date.today()
     verified = state.get("verified") or {}
     funds = []
     for f in funds_cfg:
         code = f["code"]
         ciks = list((f.get("ciks") or {}).keys())
         mine = [r for r in own if r["fund"] == code]
+        qs = hist.get(code) or []
+        tracked = any(c in verified for c in ciks)
+        story = (insight.fund_story(f, mine, [r for r in ins if r["fund"] == code], qs, today, qsum.get(code))
+                 if tracked else {"one": f.get("note") or "不追。", "points": []})
         funds.append({
-            "code": code, "zh": f.get("zh"), "en": f.get("en"), "note": f.get("note", ""), "lei": f.get("lei"),
+            "code": code, "zh": f.get("zh"), "short": f.get("short") or f.get("zh"), "en": f.get("en"),
+            "note": f.get("note", ""), "lei": f.get("lei"),
             "ciks": [{"cik": c, "sec_name": (verified.get(c) or {}).get("name")} for c in ciks],
-            "tracked": any(c in verified for c in ciks),
+            "tracked": tracked,
             "n13": len(mine), "last13": mine[0]["fd"] if mine else None,
             "n4": sum(1 for r in ins if r["fund"] == code), "q": qsum.get(code),
+            "story": story,
+            "quarters": [{k: v for k, v in q.items() if not k.startswith("_")} for q in reversed(qs)],
         })
     if run_info.get("ok"):
         state["last_success_at"] = run_info["finished_at"]
     counts = {"filings": len(filings), "parsed": sum(1 for v in filings.values()
                                                      if isinstance(v, dict) and v.get("status") == "parsed")}
-    view = {"schema": 1, "updated_at": run_info.get("finished_at"), "last_success_at": state.get("last_success_at"),
+    view = {"schema": 2, "updated_at": run_info.get("finished_at"), "last_success_at": state.get("last_success_at"),
             "last_run": run_info, "counts": counts, "funds": funds, "events": own, "insider": ins}
     store.save(P.data / "view.json", view, compact=True)
     store.save(P.state, state)
