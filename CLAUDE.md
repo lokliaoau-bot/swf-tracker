@@ -61,6 +61,17 @@ python -m pyflakes scraper tests
 **用户说“继续”时：读这一节，从“进行中”的第一项接着干，不用重读代码。**
 
 ### 进行中：第一版上线（2026-11-27）
-- [x] 代码、离线测试（第一轮正确性、第二轮异常和边界）
-- [ ] 第三轮：在 `dev-r1` 上真实运行（需要仓库 Secret `SEC_USER_AGENT`），检查数据
-- [ ] 合并到 `main`，用户开 GitHub Pages
+- [x] 代码、离线测试（第一轮正确性、第二轮异常和边界）。这些是在 claude.ai 的聊天环境里做的，以 `swf-tracker.bundle` 交给 Claude Code
+- [ ] 推到 GitHub：`git clone swf-tracker.bundle swf-tracker` → `git remote set-url origin https://github.com/lokliaoau-bot/swf-tracker.git`
+      → `git push -u origin main` → `git push -u origin dev-r1`（先推 main：按钮要求工作流在默认分支上）
+- [ ] 确认仓库 Settings → Actions → General → Workflow permissions = **Read and write**（否则数据推不回来）；Secret `SEC_USER_AGENT` 已存在
+- [ ] 第三轮：在 `dev-r1` 上触发 `scrape.yml`（Actions 页面 → scrape-swf → Run workflow → 选 dev-r1，或 `gh workflow run scrape.yml --ref dev-r1`），
+      第一次补两年历史约 5–15 分钟；可能要点两次（单次上限 20 分钟）
+- [ ] 拉下 `dev-r1` 的 `data/` 逐条看：`view.json` 的 `last_run.errors` 应为空或只有“再点一次”；
+      9 个 CIK 都在 `state.json` 的 `verified` 里（登记名对得上）；`filings.json` 里 failed 的逐个看 `err`；
+      13D/G 的方向、比例和 SEC 原文抽查 10 条；13F 每家基金的季度、持仓数、组合市值和 SEC 网页对一下
+- [ ] 真实数据里发现的问题：改代码 → 本地 `pytest` + `frontend_check.py` → 推 dev-r1 → 再跑一次
+- [ ] 都没问题：`main` fast-forward 到 `dev-r1`，用户开 Pages（Settings → Pages → Deploy from a branch → main / root）
+
+**第三轮最可能出问题的地方**（离线测不到的）：真实 13G/13D XML 里没见过的写法；13F 持仓表文件名；旧式文本 13G 的正则；
+Form 4 的 `primaryDocument` 路径；申报头信息（`-index-headers.html`）的格式；NBIM 13F 很大（约 2,000 行）是否超时。
