@@ -19,7 +19,11 @@ import statistics
 
 INDEX_LIKE_MIN = 300        # 13F 持股 ≥ 300 只：当作“像指数基金一样分散”
 MEDIAN_MIN = 30             # 两期都持有的股票 ≥ 30 只才算“整体平均变化”
-SPLIT_K = (2, 3, 4, 5, 6, 8, 10, 15, 20, 25, 30, 40, 50, 100)
+# 常见的拆股倍数（1 拆 k）；合股（k 合 1）的倍数五花八门，多列一些。
+# 少见的拆股倍数（6、8、30、40）不放进来：放了反而会把“1 拆 25 + 基金顺便多买了 15%”错认成 1 拆 30。
+SPLIT_FORWARD = (1.5, 2, 3, 4, 5, 10, 15, 20, 25, 50, 100)
+SPLIT_REVERSE = (2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 100)
+SPLIT_CANDS = tuple(float(k) for k in SPLIT_FORWARD) + tuple(1.0 / k for k in SPLIT_REVERSE)
 
 
 def _n(x):
@@ -67,47 +71,42 @@ def g(k, zh, why, conf, tone, **extra) -> dict:
 
 
 # ======================= 拆股 =======================
-def split_factor(share_ratio, price_ratio=None, tol=0.10):
-    """股数变成原来的 share_ratio 倍，像拆股（>1）或合股（<1）就返回倍数，否则 None。
+def split_factor(share_ratio, tol=0.01):
+    """13D/13G 用（没有价格）：股数几乎正好变成常见的 k 倍（±tol）就返回 k，否则 None。
 
-    有价格（13F），满足任一条就算：
-      A. 股数几乎正好是 k 倍（±2%），每股价格在 1/k 的 0.4~2.5 倍之间（这段时间股价本身可能大涨大跌）；
-      B. 股数离 k 倍不超过 25%（k=2 时 10%，基金顺便也买卖了一些），每股价格在 1/k 的 0.7~1.4 倍之间。
-      几个 k 都符合时，选“股数和价格都最贴近”的那个。
-    没有价格（13D/G）：调用方自己保证比例没变，这里只要求股数几乎正好是 k 倍（tol 传小一点）。
+    调用方自己保证持股比例没变（比例不变、股数变了 k 倍才像拆股）。13F 的拆股用 build.detect_splits（所有基金一起看）。
     """
     r = _n(share_ratio)
     if not r or r <= 0:
         return None
-    pr = _n(price_ratio)
     best = None
-    for k in SPLIT_K:
-        for f in (float(k), 1.0 / k):
-            dr = abs(math.log(r / f))
-            if price_ratio is not None:
-                if not pr or pr <= 0:
-                    continue
-                dp = abs(math.log(pr * f))
-                a = dr <= math.log(1.02) and 0.4 <= pr * f <= 2.5
-                b = dr <= math.log(1.10 if k == 2 else 1.25) and 0.7 <= pr * f <= 1.4
-                if not (a or b):
-                    continue
-                score = dr + dp
-            else:
-                if abs(r / f - 1) > tol:
-                    continue
-                score = dr
-            if best is None or score < best[0]:
-                best = (score, f)
+    for f in SPLIT_CANDS:
+        dr = abs(r / f - 1)
+        if dr <= tol and (best is None or dr < best[0]):
+            best = (dr, f)
     return best[1] if best else None
 
 
-def looks_like_split(share_ratio, price_ratio) -> bool:
-    """倍数说不准，但股数和每股价格反方向大幅变化（股数 ×1.8 以上、价格 ÷1.8 以上，或反过来）：多半是拆股/合股。"""
-    r, pr = _n(share_ratio), _n(price_ratio)
+def split_txt(f) -> str:
+    f = _n(f)
+    if not f:
+        return "拆股/合股"
+    return f"1 拆 {f:g}" if f >= 1 else f"{1 / f:g} 合 1"
+
+
+def looks_like_split(share_ratio, price_ratio, pre_price=None) -> bool:
+    """认不准倍数，但股数和每股价格反方向大变：股数 ×1.8 以上、同时价格 ÷2.5 以上（或反过来）。多半是拆股/合股。
+
+    价格门槛 2.5 倍：股价跌一半、基金同时买成 3 倍这种真买卖（UWM、Stride）不会被误当成拆股；
+    Texas Pacific Land 这种（基金股数 ×2.0、价格 ÷3.2）说不准是“1 拆 2 再大跌”还是“1 拆 3 再卖掉三分之一”，就标看不准。
+    同样的常识：拆之前每股 ≥ $30 才像拆股，≤ $10 才像合股（Sandisk、Bloom Energy 是股价暴涨后基金卖出，不是合股）。
+    """
+    r, pr, pp = _n(share_ratio), _n(price_ratio), _n(pre_price)
     if not r or not pr:
         return False
-    return (r >= 1.8 and pr <= 1 / 1.8) or (r <= 1 / 1.8 and pr >= 1.8)
+    fwd = r >= 1.8 and pr <= 1 / 2.5 and (pp is None or pp >= 30)
+    rev = r <= 1 / 1.8 and pr >= 2.5 and (pp is None or pp <= 10)
+    return fwd or rev
 
 
 _SUFFIX = {"INC", "CORP", "CORPORATION", "CO", "COS", "LTD", "LIMITED", "PLC", "HOLDINGS", "HOLDING", "HLDGS", "HLDG",
@@ -185,16 +184,19 @@ def is_etf(name) -> bool:
     return isinstance(name, str) and bool(_ETF.search(name))
 
 
-def vehicle_reason(name, *nums) -> str | None:
+def vehicle_reason(name, *nums, pct=None, known=False) -> str | None:
     """被投的“公司”其实是一只基金（私募信贷、BDC）？是的话返回理由。
 
-    依据：名字里有 BDC / Private Credit / Lending 之类；或者股数带小数（基金按净值发份额才会有小数，上市公司股票没有）。
+    依据：名字里有 BDC / Private Credit / Lending 之类；或者在大股东公告里已经认出来（known）；
+    或者份额带小数、而且它持有 20% 以上（当基石投资人）。光看小数不够：挪威基金报普通公司的股数也偶尔带小数。
     """
     m = _VEHICLE.search(name) if isinstance(name, str) else None
     if m:
         return f"名字里有“{m.group(0)}”"
-    if any((x := _n(v)) is not None and abs(x - round(x)) > 1e-6 for v in nums):
-        return "股数带小数（基金按净值发份额才会这样，上市公司的股票没有小数）"
+    if known:
+        return "它的大股东公告里已经认出这是一只基金（份额带小数、它持有一大半）"
+    if _n(pct) is not None and pct >= 20 and any((x := _n(v)) is not None and abs(x - round(x)) > 1e-6 for v in nums):
+        return f"份额带小数（基金按净值发份额才会这样，上市公司的股票没有小数），而且它持有 {pct:g}%"
     return None
 
 
@@ -226,7 +228,7 @@ def guess_13(r: dict, cap_pct=None, prev_hits=()) -> dict:
         res = g("UNKNOWN", "看不出方向",
                 "旧式文本申报，数字没读出来，请看原文。" if (sh is None and pct is None)
                 else "这是修正申报，但库里没有它的上一份（可能在两年以前），比不出是加还是减。", "—", "flat")
-    elif dirn in ("NEW", "UP") and (veh := vehicle_reason((r.get("issuer") or {}).get("name"), sh, psh)):
+    elif dirn in ("NEW", "UP") and (veh := vehicle_reason((r.get("issuer") or {}).get("name"), sh, psh, pct=pct)):
         if dirn == "NEW":
             res = g("FUNDCALL", "投资一只私募信贷/基金（当大股东）",
                     f"{veh}：这家其实是一只基金（多半是私募信贷 / BDC，专门放贷收利息），它一上来就持有 "
@@ -332,7 +334,7 @@ def guess_13(r: dict, cap_pct=None, prev_hits=()) -> dict:
 
 
 # ======================= Form 4 =======================
-def guess_f4(r: dict) -> dict:
+def guess_f4(r: dict, known_vehicle=False) -> dict:
     codes = {str(c.get("c") or "") for c in r.get("codes") or [] if isinstance(c, dict)}
     net = _n(r.get("net_shares")) or 0
     after = _n(r.get("after"))
@@ -342,8 +344,7 @@ def guess_f4(r: dict) -> dict:
           if isinstance(t, dict) and t.get("code") in ("P", "S") and _n(t.get("shares")) and _n(t.get("price"))]
     avg = (sum(s * p for s, p in pr) / sum(s for s, _ in pr)) if pr else None
     at = f"，均价约 ${avg:,.2f}" if avg else ""
-    veh = vehicle_reason((r.get("issuer") or {}).get("name"), net, after,
-                         *[t.get("shares") for t in r.get("txs") or [] if isinstance(t, dict)])
+    veh = vehicle_reason((r.get("issuer") or {}).get("name"), known=known_vehicle)
     if "P" in codes and net > 0 and veh:
         usd = _n(r.get("net_usd"))
         return g("FUNDCALL", "向基金按承诺缴款",
@@ -382,7 +383,7 @@ def guess_f4(r: dict) -> dict:
 
 
 # ======================= 13F =======================
-def quarter_context(prev: dict, curr: dict) -> dict:
+def quarter_context(prev: dict, curr: dict, splits: dict | None = None) -> dict:
     """一家基金一个季度的“整体”情况：两期都持有的股票股数变化的中位数、分散程度。
 
     prev / curr = build.effective() 的一期 {(cusip, pc): [name, shares, value]}。
@@ -396,8 +397,7 @@ def quarter_context(prev: dict, curr: dict) -> dict:
         _, sp, vp = prev[k]
         if sp <= 0 or sc <= 0:
             continue
-        pr = (vc / sc) / (vp / sp) if (vp > 0 and vc > 0) else None
-        f = split_factor(sc / sp, pr) or 1.0
+        f = (splits or {}).get(k[0]) or 1.0
         chg.append((sc - sp * f) / (sp * f) * 100)
     n_pos = sum(1 for k, v in curr.items() if k[1] == "" and v[1] > 0)
     weights = sorted((v[2] / tot_c * 100 for k, v in curr.items() if k[1] == "" and tot_c), reverse=True)
@@ -430,8 +430,8 @@ def guess_13f(row: dict, ctx: dict, takeover=False, partial=(False, False), ipo=
                  "但倍数说不准，所以加减了多少、金额都不估（宁缺毋错）。", "中", "flat")
     if t == "SPLIT":
         return g("SPLIT", "拆股/合股，不是买卖",
-                 f"股数变成原来的 {row.get('split'):g} 倍、每股价格差不多变成 1/{row.get('split'):g}：是公司拆股或合股，基金没有买卖。",
-                 "强", "flat")
+                 f"公司{split_txt(row.get('split'))}（名单里持有它的基金那一季股数都跳了同样的倍数、每股价格跟着反向变）："
+                 "股数变了，但基金没有买卖。", "强", "flat")
     wp = (row["prev"] * row["pxp"] / ctx["tot_p"] * 100) if (row.get("pxp") and ctx.get("tot_p")) else None
     m, idx = ctx.get("median"), ctx.get("index_like")
     if t == "EXIT" and partial[1]:
@@ -478,9 +478,11 @@ def guess_13f(row: dict, ctx: dict, takeover=False, partial=(False, False), ipo=
     if p is None:
         return g("UNKNOWN", "看不出", "", "—", "flat")
     rel = (p - m) if m is not None else None
-    band = max(3.0, 2.5 * (ctx.get("mad") or 0))
+    # “跟着整体走”的范围：中位数上下 2.5 倍 MAD，但最多 ±8 个百分点——这些基金都在主动买卖，
+    # 范围放太宽（KIC 某季算出来是 ±50）会把“减掉一半”也说成跟整体走（第二轮审查发现）
+    band = min(8.0, max(3.0, 2.5 * (ctx.get("mad") or 0)))
     same_way = max(ctx.get("up_share") or 0, ctx.get("down_share") or 0) >= 0.6
-    split_note = f"（已按 1 拆 {row['split']:g} 调整）" if row.get("split") else ""
+    split_note = f"（已按{split_txt(row['split'])}调整）" if row.get("split") else ""
     if rel is not None and abs(rel) <= band and (idx or same_way):
         return g("FLOW", "跟着整体一起变",
                  f"这只 {p:+.1f}%{split_note}，而这一季它大部分股票的股数都变了约 {m:+.1f}%："
@@ -490,7 +492,8 @@ def guess_13f(row: dict, ctx: dict, takeover=False, partial=(False, False), ipo=
                  f"股数 {p:+.0f}%。这是 ETF（一篮子股票）：买卖它通常是调整整体仓位或某个板块的比重，不是挑某一家公司。",
                  "中", "up" if t == "ADD" else "down")
     pxc, pxp = _n(row.get("px")), _n(row.get("pxp"))
-    chg = (pxc / pxp - 1) if (pxc and pxp and 0.2 <= pxc / pxp <= 5) else None
+    pr = (pxc * (row.get("split") or 1) / pxp) if (pxc and pxp) else None   # 拆股后的价格要乘回倍数才能和上季比
+    chg = (pr - 1) if (pr and 0.2 <= pr <= 5) else None
     keep = (wp and w is not None and abs(w / wp - 1) <= 0.2)
     rel_txt = f"，比整体多 {rel:+.0f} 个百分点" if rel is not None else ""
     if t == "TRIM" and chg is not None and chg >= 0.2 and keep:
@@ -661,14 +664,15 @@ def fund_story(fund: dict, own: list[dict], ins: list[dict], quarters: list[dict
 
     recent = [r for r in own if (r.get("event_date") or r.get("fd") or "") >= cutoff]
     if recent:
-        ups = sum(1 for r in recent if (r.get("guess") or {}).get("tone") == "up")
+        ups = sum(1 for r in recent if (r.get("guess") or {}).get("tone") == "up"
+                  and (r.get("guess") or {}).get("k") != "FUNDCALL")
         dns = sum(1 for r in recent if (r.get("guess") or {}).get("tone") == "down")
         def names(k):
             return list(dict.fromkeys((r.get("issuer") or {}).get("name") or "?"
                                       for r in recent if (r.get("guess") or {}).get("k") == k))[:4]
         deal, infl = names("DEAL"), names("INFLUENCE")
         calls = sum(1 for r in recent if (r.get("guess") or {}).get("k") == "FUNDCALL")
-        txt = f"近一年大股东公告 {len(recent)} 份：看好/加码 {ups} 次（其中 {calls} 次是投钱进私募信贷/基金）、减持/退出 {dns} 次"             if calls else f"近一年大股东公告 {len(recent)} 份：看好/加码 {ups} 次、减持/退出 {dns} 次"
+        txt = f"近一年大股东公告 {len(recent)} 份：看好/加码 {ups} 次、减持/退出 {dns} 次" + (f"、投钱进私募信贷/基金 {calls} 次（按承诺出资，不算看好某家公司）" if calls else "")
         if deal:
             txt += f"；{'、'.join(deal)} 的 13D 原文提到收购/合并"
             one.append(f"{deal[0]} 有收购/合并相关的动作")

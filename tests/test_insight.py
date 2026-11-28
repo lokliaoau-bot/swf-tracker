@@ -103,12 +103,11 @@ def test_form4_codes():
 
 # ---------- 拆股
 def test_split_detection():
-    assert insight.split_factor(10.0, 0.1) == 10
-    assert insight.split_factor(10.3, 0.105) == 10                      # 拆股 + 顺便多买了 3%
-    assert insight.split_factor(1.6, 0.75) is None                      # 真加仓 60%、股价跌 25%：不是拆股
-    assert insight.split_factor(0.1, 10.5) == 0.1                       # 1 合 10
-    assert insight.split_factor(3.0, None, tol=0.01) == 3
-    assert insight.split_factor(1.25, None, tol=0.01) is None
+    # 13D/13G（没有价格）：股数几乎正好是常见倍数才算（比例不变由调用方保证）
+    assert insight.split_factor(3.0) == 3 and insight.split_factor(1.5) == 1.5 and insight.split_factor(0.1) == 0.1
+    assert insight.split_factor(1.25) is None and insight.split_factor(8.0) is None      # 1 拆 8 很少见，不认
+    assert insight.split_txt(10) == "1 拆 10" and insight.split_txt(0.1) == "10 合 1"
+    assert insight.looks_like_split(9.0, 0.2) and not insight.looks_like_split(6.9, 0.52)  # UWM：股价跌一半时真买了
 
 
 def test_13f_split_is_not_a_trade():
@@ -271,16 +270,98 @@ def test_new_listing_swap_and_etf_in_13f():
     assert "SWAP" in insight.NOT_TRADES and "IPO" in insight.NOT_TRADES
 
 
+def _eff(rows):
+    """{期: (股数, 每股价)} → 一只股票（CUSIP 记作 X）的 effective() 格式。"""
+    return {p: {("X", ""): ["X", s, s * px]} for p, (s, px) in rows.items()}
+
+
 def test_split_rules_on_real_cases():
-    assert insight.split_factor(7.961, 0.248) == 8          # KLA：股数正好 8 倍，股价同期翻倍
-    assert insight.split_factor(28.62, 0.042) == 25         # Booking：1 拆 25，基金顺便多买了 14%
-    assert insight.split_factor(20.357, 0.033) == 25        # 同一次拆股，隔半年、基金卖了一些
-    assert insight.split_factor(18.87, 1.205) is None       # 真买入（价格没跟着变）
-    assert insight.looks_like_split(9.0, 0.2) and not insight.looks_like_split(4.1, 2.9)
-    prev = {("K", ""): ["KLA", 1000.0, 1_000_000.0]}
-    curr = {("K", ""): ["KLA", 7000.0, 2_100_000.0]}         # 股数 ×7、价格 ÷3.3：像拆股，但哪个倍数都对不上
+    """2026 年真实数字（KLA 6 月 1 拆 10、Booking 4 月 1 拆 25、CrowdStrike 7 月 1 拆 4，都查过公司公告）。"""
+    kla = {"KIC": _eff({"2026-03-31": (94663, 1472.41), "2026-06-30": (933224, 301.71)}),
+           "TEMASEK": _eff({"2026-03-31": (32387, 1472.41), "2026-06-30": (323870, 301.71)}),
+           "NBIM": _eff({"2025-12-31": (2457794, 1215.08), "2026-06-30": (19565355, 301.71)})}
+    sp = build.detect_splits(kla)
+    assert sp["X"] == [("2026-03-31", "2026-06-30", 10.0)]      # 那一季股价还翻了一倍，单看价格会猜成 1 拆 5 或 8
+    f = build.pair_splits(sp, "2025-12-31", "2026-06-30")
+    r = build.diff(kla["NBIM"]["2025-12-31"], kla["NBIM"]["2026-06-30"], f)[0]
+    assert r["t"] == "TRIM" and r["pct"] == -20.4                 # 挪威其实卖了两成，不是“加仓 696%”
+    bk = {"KIC": _eff({"2026-03-31": (20338, 4210.32), "2026-06-30": (582061, 178.24)}),
+          "TEMASEK": _eff({"2026-03-31": (56071, 4210.32), "2026-06-30": (1710363, 178.24)})}
+    assert build.detect_splits(bk)["X"][0][2] == 25.0             # 不是 30：两家都顺便多买了一些
+    crwd = {"KIC": _eff({"2026-06-30": (173241, 763.14), "2026-09-30": (695596, 264.75)})}
+    assert build.detect_splits(crwd)["X"][0][2] == 4.0            # 只有一家持有也认得出
+    # 刚好卖掉一半 / 买成两倍、但股价没跳：是真买卖，不是拆股
+    vail = {"NBIM": _eff({"2025-12-31": (309531, 132.80), "2026-06-30": (155358, 136.15)})}
+    three_m = {"KIC": _eff({"2026-06-30": (199959, 161.91), "2026-09-30": (401788, 164.15)})}
+    assert build.detect_splits(vail) == {} and build.detect_splits(three_m) == {}
+    r = build.diff(three_m["KIC"]["2026-06-30"], three_m["KIC"]["2026-09-30"])[0]
+    assert r["t"] == "ADD" and r["est"] > 0
+    prev = {("K", ""): ["K", 1000.0, 1_000_000.0]}
+    curr = {("K", ""): ["K", 7000.0, 2_100_000.0]}                # 股数 ×7、价格 ÷3.3：像拆股，但常见倍数都对不上
     r = build.diff(prev, curr)[0]
     assert r["t"] == "SPLIT" and r["est"] is None and r["pct"] is None and r["split"] is None
+    # Amphenol 2026 年 9 月 1 拆 2：只有韩国 KIC 一家，股数 ×1.95、价格 ×0.48 → 认得出
+    aph = {"KIC": _eff({"2026-06-30": (100000, 160.0), "2026-09-30": (195100, 76.5)})}
+    assert build.detect_splits(aph)["X"][0][2] == 2.0
+    # Texas Pacific Land 2025 年 12 月 1 拆 3，但 KIC 股数正好 ×2.0：分不出“1 拆 2”还是“1 拆 3 再卖三分之一” → 看不准，不估金额
+    tpl = {"KIC": _eff({"2025-09-30": (1000, 933.64), "2025-12-31": (2000, 287.6)})}
+    assert build.detect_splits(tpl) == {}
+    r = build.diff(tpl["KIC"]["2025-09-30"], tpl["KIC"]["2025-12-31"])[0]
+    assert r["t"] == "SPLIT" and r["split"] is None and r["est"] is None
+    # 股价暴涨后基金高位卖出（Sandisk、Bloom Energy）：不是合股
+    snd = {"T": _eff({"2026-03-31": (100000, 60.0), "2026-06-30": (43000, 214.7)})}
+    assert build.detect_splits(snd) == {}
+    assert build.diff(snd["T"]["2026-03-31"], snd["T"]["2026-06-30"])[0]["t"] == "TRIM"
+    # 软件股大跌、几家基金顺势加仓约一半：不是 3 股变 2 股
+    wday = {"A": _eff({"2025-12-31": (1000, 240.0), "2026-03-31": (1430, 140.0)}),
+            "B": _eff({"2025-12-31": (2000, 240.0), "2026-03-31": (3300, 140.0)})}
+    assert build.detect_splits(wday) == {}
+
+
+def test_review2_13d_order_when_cusip_and_vehicle():
+    """第二轮自我审查：按申报先后比较、老事件日不进时间线的老位置、不同 CUSIP 不互相比、小数份额要持股 ≥20%。"""
+    def e(fd, ev, sh, pct, cusip="C1", form="SCHEDULE 13G/A", name="X CORP"):
+        return {"kind": "13G", "fund": "KIA", "form": form, "fd": fd, "event_date": ev, "amend": form.endswith("/A"),
+                "issuer": {"cik": "1", "cusip": cusip, "name": name}, "persons": [{"name": "K", "shares": sh, "pct": pct}]}
+    ev = {"a": e("2025-02-10", "2024-12-31", 6e6, 6.0, form="SCHEDULE 13G"),
+          "b": e("2026-01-21", "2022-07-29", 4e6, 4.0)}            # 事件日写成几年前
+    rows = {r["acc"]: r for r in build.ownership_rows(ev, {}, {}, {})}
+    assert rows["b"]["dir"] == "BELOW5" and rows["b"]["prev"]["shares"] == 6e6
+    assert rows["b"]["when"] == "2026-01-21" and rows["a"]["when"] == "2024-12-31"
+    ev2 = {"a": e("2025-02-10", "2024-12-31", 6e6, 6.0, form="SCHEDULE 13G"),
+           "b": e("2025-08-10", "2025-06-30", 9e6, 7.0, cusip="C2")}  # 另一类股票
+    rows2 = {r["acc"]: r for r in build.ownership_rows(ev2, {}, {}, {})}
+    assert rows2["b"]["prev"] is None and rows2["b"]["dir"] == "UNKNOWN"
+    rogers = own(issuer={"name": "Rogers Corp"}, shares=1234567.5, pct=6.1, prev=prev(1e6, 5.2), d_shares=234567.5,
+                 d_pct=0.9)
+    assert insight.guess_13(rogers)["k"] == "BULL"                # 普通公司：股数带小数也不当成基金
+    f4 = {"codes": [{"c": "P"}], "net_shares": 1000.5, "after": 50000.5, "issuer": {"name": "Overland Advantage"},
+          "txs": []}
+    assert insight.guess_f4(f4)["k"] == "BULL" and insight.guess_f4(f4, known_vehicle=True)["k"] == "FUNDCALL"
+
+
+def test_review2_ref_price_and_rebalance_after_split():
+    idx = {"C": [(dt.date(2026, 3, 31), 1472.41, "KIC"), (dt.date(2026, 6, 30), 301.71, "KIC")]}
+    steps = [("2026-03-31", "2026-06-30", 10.0)]
+    assert build.ref_price(idx, "C", dt.date(2026, 5, 1), steps) is None          # 中间隔着拆股：不估
+    assert build.ref_price(idx, "C", dt.date(2026, 7, 10), steps)[1] == 301.71
+    assert build.ref_price(idx, "C", dt.date(2026, 12, 1), steps) is None         # 超过 100 天：不估
+    # 拆股后顺便卖了一些：价格要乘回倍数才能判断“涨多了卖一点”
+    row = {"t": "TRIM", "pct": -20.4, "w": 2.0, "prev": 2457794, "pxp": 1215.08, "px": 301.71, "split": 10.0,
+           "name": "KLA CORP"}
+    ctx = {"tot_p": 2457794 * 1215.08 / 0.02, "median": None, "index_like": False}
+    g = insight.guess_13f(row, ctx)
+    assert g["k"] == "REBAL" and "涨了 148%" in g["why"]           # 1215 → 3017（拆股前口径），不是“跌了 75%”
+
+
+def test_review2_form4_amendment_supersedes_original():
+    base = {"kind": "F4", "fund": "GIC", "form": "4", "fd": "2026-10-06", "period": "2026-10-02",
+            "issuer": {"cik": "9", "name": "Medline Inc."},
+            "txs": [{"date": "2026-10-02", "code": "S", "ad": "D", "shares": 100.0, "price": 35.0, "after": 900.0}]}
+    amend = dict(base, form="4/A", fd="2026-10-20",
+                 txs=[{"date": "2026-10-02", "code": "S", "ad": "D", "shares": 120.0, "price": 35.0, "after": 880.0}])
+    rows = build.insider_rows({"o": base, "a": amend}, {})
+    assert [r["acc"] for r in rows] == ["a"] and rows[0]["net_shares"] == -120.0
 
 
 def test_form4_after_only_when_one_holding_chain():
@@ -293,3 +374,12 @@ def test_form4_after_only_when_one_holding_chain():
     f = {"codes": [{"c": "S"}], "net_shares": -18589643, "after": None, "issuer": {"name": "Medline Inc."}, "txs": []}
     g = insight.guess_f4(f)
     assert g["k"] == "TRIM" and "约占原来持股" not in g["why"]
+
+
+def test_review2_flow_band_is_capped():
+    """KIC 某季股数变化很分散（MAD≈20）：减持一半不能算“跟着整体一起变”。"""
+    ctx = {"tot_p": 1e6, "median": -2.0, "mad": 20.0, "index_like": True, "up_share": 0.35, "down_share": 0.58}
+    row = {"t": "TRIM", "pct": -33.0, "w": 2.0, "prev": 100, "pxp": 100.0, "px": 100.0, "name": "MICRON"}
+    assert insight.guess_13f(row, ctx)["k"] == "TRIM"
+    row2 = dict(row, pct=-6.0)
+    assert insight.guess_13f(row2, ctx)["k"] == "FLOW"

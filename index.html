@@ -568,7 +568,7 @@ details.howto li { margin: 6px 0; line-height: 1.55; }
   }
   function ownItem(it, showFund) {
     const r = it.r, p = r.prev || {};
-    const c = el("article", "ti"); c.append(dateCol(it.date, r.event_date ? "事件日" : "申报日"));
+    const c = el("article", "ti"); c.append(dateCol(it.date, r.event_date && it.date === r.event_date ? "事件日" : "申报日"));
     const b = el("div", "tb");
     b.append(itemMeta(it, showFund, [el("span", "form", r.form || r.kind || ""),
       term(r.kind === "13D" ? "大股东公告（有意影响公司）" : "大股东公告", TERM[r.kind] || ""), "申报 " + fmtDate(r.fd)]));
@@ -667,7 +667,7 @@ details.howto li { margin: 6px 0; line-height: 1.55; }
   }
   function fundItems(f) {
     const d = state.data, out = [];
-    (d.events || []).forEach((r) => { if (r.fund === f.code) out.push({ kind: "13", fund: f.code, date: r.event_date || r.fd, fd: r.fd, r }); });
+    (d.events || []).forEach((r) => { if (r.fund === f.code) out.push({ kind: "13", fund: f.code, date: r.when || r.event_date || r.fd, fd: r.fd, r }); });
     (d.insider || []).forEach((r) => { if (r.fund === f.code) out.push({ kind: "f4", fund: f.code, date: r.date || r.fd, fd: r.fd, r }); });
     (f.quarters || []).forEach((q) => out.push({ kind: "q", fund: f.code, date: q.period, fd: q.fd, r: q }));
     return out;

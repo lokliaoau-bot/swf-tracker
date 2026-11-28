@@ -1,15 +1,16 @@
 """用全部存储重新算网页要显示的东西（每次运行都从头算，不依赖处理顺序）。
 
-  * 13D / 13G：同一基金、同一家公司，按事件日排好，和上一份比 → 新进 / 增持 / 减持 / 降到 5% 以下 / 被动变化
+  * 13D / 13G：同一基金、同一家公司，按申报先后排好，和上一份比 → 新进 / 增持 / 减持 / 降到 5% 以下 / 被动变化
   * Form 4：每份申报的买卖合计
   * 13F：每家基金最近两期“最终有效”的持仓对比 → 新建 / 加仓 / 减仓 / 清仓，估算交易额
   * 估算金额：Δ股数 × 参考价。参考价 = 名单里任何一家基金 13F 里这只股票的季末价（市值 ÷ 股数），
-    取离事件日最近、相差不超过 200 天的那一期；没有就不估（宁缺毋错）。
+    取离事件日最近、相差不超过 100 天的那一期；中间隔着拆股/合股的不用；没有就不估（宁缺毋错）。
 """
 from __future__ import annotations
 
 import datetime as dt
 import math
+import statistics
 
 import insight
 import store
@@ -24,7 +25,7 @@ F4_CODES = {
     "P": "市场买入", "S": "市场卖出", "A": "获授/奖励", "M": "期权行权", "X": "期权行权", "C": "转换",
     "F": "扣股缴税", "G": "赠与", "D": "退回给公司", "J": "其他", "I": "酌情交易", "W": "继承", "Z": "信托",
 }
-PRICE_WINDOW_DAYS = 200
+PRICE_WINDOW_DAYS = 100
 CHANGE_TYPES = ("NEW", "ADD", "TRIM", "EXIT")
 CT_ZH = {"NEW": "新建仓", "ADD": "加仓", "TRIM": "减仓", "EXIT": "清仓", "SPLIT": "拆股"}
 NOTABLE = 12                # 每季时间线上列出的“值得注意的动作”最多几笔
@@ -114,8 +115,83 @@ def effective(filings: dict) -> dict[str, dict]:
     return out
 
 
-def diff(prev: dict, curr: dict) -> list[dict]:
-    """两期对比。拆股/合股（股数 ×k、每股价格 ÷k）先按倍数调整再比，纯拆股记作 SPLIT，不估金额。"""
+def detect_splits(effs: dict) -> dict[str, list[tuple[str, str, float]]]:
+    """每只股票在哪两期之间拆股/合股了几倍（名单里所有基金的 13F 放在一起看）。
+
+    拆股那一期：每股价格一下子变成约 1/k（所有基金看到的是同一个市价），持有它的每家基金股数都差不多变成 k 倍
+    （各自顺便买卖一点）。所以：
+      1. 相邻两期价格至少变了 1.6 倍才考虑；
+      2. 倍数只用常见的（insight.SPLIT_CANDS）；
+      3. ≥2 家基金一起作证：价格 × k 在 0.45~2.2 之间（拆股那季股价本身可能大涨大跌），
+         各家股数倍数离 k 的中位数偏差：小倍数（<10）不超过 12%，大倍数（≥10）不超过 25%；
+         只有 1 家：价格 × k 在 0.7~1.45 之间，股数离 k 不超过 5%（大倍数 25%）。
+    例：KLA 2026 年 6 月 1 拆 10，那一季股价还翻了一倍：韩国 KIC 股数 ×9.86、淡马锡 ×10.0 → k=10。
+    2026 年很多股票大涨大跌、基金顺势加减仓（股价跌一半、基金买成 1.8 倍），门槛宽了会被误认成拆股，所以小倍数从严；
+    再加两条常识：拆股是高价股的事（拆之前每股 ≥ $30），合股是低价股的事（合之前每股 ≤ $10）；
+    3 股变 2 股（1.5 倍）最容易和“跌了一些、加仓一半”混淆，要 ≥2 家基金股数都几乎正好 1.5 倍才认。
+    认不准的交给 insight.looks_like_split（只标“倍数看不准”、不估金额）。
+    """
+    px: dict[str, dict[str, list]] = {}
+    sh: dict[str, dict[str, dict]] = {}
+    for code, eff in effs.items():
+        for per, hold in eff.items():
+            for (cu, pc), (_name, n, v) in hold.items():
+                if pc == "" and n > 0 and v > 0:
+                    px.setdefault(cu, {}).setdefault(per, []).append(v / n)
+                    sh.setdefault(cu, {}).setdefault(per, {})[code] = n
+    out: dict[str, list] = {}
+    for cu, by_date in px.items():
+        ds = sorted(by_date)
+        for a, b in zip(ds, ds[1:]):
+            pa = statistics.median(by_date[a])
+            ps = statistics.median(by_date[b]) / pa
+            if abs(math.log(ps)) < math.log(1.35):
+                continue
+            ratios = [sh[cu][b][f] / sh[cu][a][f] for f in sh[cu][a] if f in sh[cu][b]]
+            if not ratios:
+                continue
+            many = len(ratios) >= 2
+            best = None
+            for k in insight.SPLIT_CANDS:
+                pk, big = ps * k, max(k, 1 / k) >= 10
+                if (k > 1 and pa < 30) or (k < 1 and pa > 10):
+                    continue
+                if k == 1.5:
+                    if not (many and 0.8 <= pk <= 1.25):
+                        continue
+                    tol = 0.05
+                else:
+                    if abs(math.log(ps)) < math.log(1.6) or not ((0.45 <= pk <= 2.2) if many else (0.7 <= pk <= 1.45)):
+                        continue
+                    tol = 0.25 if big else (0.12 if many else 0.05)
+                dev = statistics.median(abs(math.log(r / k)) for r in ratios)
+                if dev <= math.log(1 + tol) and (best is None or dev < best[0]):
+                    best = (dev, k)
+            if best:
+                out.setdefault(cu, []).append((a, b, best[1]))
+    return out
+
+
+def pair_splits(splits: dict, p0: str, p1: str) -> dict[str, float]:
+    """p0 → p1 之间每只股票累计拆/合了几倍。"""
+    out = {}
+    for cu, steps in splits.items():
+        f = 1.0
+        for a, b, k in steps:
+            if p0 <= a and b <= p1:
+                f *= k
+        if f != 1.0:
+            out[cu] = f
+    return out
+
+
+def diff(prev: dict, curr: dict, splits: dict | None = None) -> list[dict]:
+    """两期对比。splits = {cusip: 这两期之间拆/合了几倍}（detect_splits + pair_splits 算的；不给就只用这两期自己判断）。
+
+    拆股先按倍数调整再比，纯拆股记作 SPLIT、不估金额；像拆股但倍数说不准的，也记 SPLIT、不估金额。
+    """
+    if splits is None:
+        splits = pair_splits(detect_splits({"_": {"0": prev, "1": curr}}), "0", "1")
     total = sum(v[2] for k, v in curr.items() if k[1] == "")
     rows = []
     for k in set(prev) | set(curr):
@@ -123,11 +199,9 @@ def diff(prev: dict, curr: dict) -> list[dict]:
         nc, sc, vc = curr.get(k, ["", 0.0, 0.0])
         pxp = (vp / sp) if (sp and vp) else None
         pxc = (vc / sc) if (sc and vc) else None
-        split = None
-        if sp > 0 and sc > 0 and k[1] == "":
-            split = insight.split_factor(sc / sp, (pxc / pxp) if (pxc and pxp) else None)
+        split = splits.get(k[0]) if (sp > 0 and sc > 0 and k[1] == "") else None
         unsure = (not split and sp > 0 and sc > 0 and k[1] == ""
-                  and insight.looks_like_split(sc / sp, (pxc / pxp) if (pxc and pxp) else None))
+                  and insight.looks_like_split(sc / sp, (pxc / pxp) if (pxc and pxp) else None, pxp))
         base = sp * (split or 1)
         d = sc - base
         if sp == 0 and sc > 0:
@@ -167,11 +241,17 @@ def price_index(h13f: dict) -> dict[str, list[tuple[dt.date, float, str]]]:
     return idx
 
 
-def ref_price(idx, cusip, when: dt.date | None):
+def ref_price(idx, cusip, when: dt.date | None, steps=()):
+    """离事件日最近、不超过 100 天的季末价；参考价和事件日中间隔着拆股/合股（steps）就不用（价格差好几倍）。"""
     if not cusip or not when or cusip not in idx:
         return None
     best = min(idx[cusip], key=lambda t: abs((t[0] - when).days))
-    return best if abs((best[0] - when).days) <= PRICE_WINDOW_DAYS else None
+    if abs((best[0] - when).days) > PRICE_WINDOW_DAYS:
+        return None
+    lo, hi = sorted((best[0].isoformat(), when.isoformat()))
+    if any(a < hi and b > lo for a, b, _k in steps or ()):
+        return None
+    return best
 
 
 def quarter_views(funds_cfg, effs, hist) -> tuple[dict, dict]:
@@ -216,7 +296,7 @@ def period_dates(filings: dict) -> dict[str, str]:
     return out
 
 
-def quarter_history(funds_cfg, h13f, effs) -> dict[str, list[dict]]:
+def quarter_history(funds_cfg, h13f, effs, splits=None) -> dict[str, list[dict]]:
     """每家基金、每两期相邻的 13F：整体情况 + 每只股票的推测 + 值得注意的几笔（旧 → 新）。
 
     “相邻”是指相邻的、看得到的两期：中间那期申请了保密（持仓表是空的）就跳过它，这时 gap > 1。
@@ -237,8 +317,9 @@ def quarter_history(funds_cfg, h13f, effs) -> dict[str, list[dict]]:
         qs = []
         for p0, p1 in zip(periods, periods[1:]):
             prev, curr = eff[p0], eff[p1]
-            ctx = insight.quarter_context(prev, curr)
-            rows = diff(prev, curr)
+            fs = pair_splits(splits if splits is not None else detect_splits(effs), p0, p1)
+            ctx = insight.quarter_context(prev, curr, fs)
+            rows = diff(prev, curr, fs)
             others = [(effs[o][p0], effs[o][p1]) for o in effs if o != code and p0 in effs[o] and p1 in effs[o]]
             part = ((info.get(p0) or {}).get("partial", False), (info.get(p1) or {}).get("partial", False))
             for r in rows:
@@ -301,12 +382,15 @@ def withheld_quarters(h13f, code) -> list[dict]:
 
 
 # ======================= 13D / 13G =======================
-def main_person(e):
+def main_person(e, fund_ciks=()):
+    """联合申报里取哪一行：13D 写了申报人 CIK 的，先在这家基金自己的 CIK 里挑（避免挑到一起申报的别的机构）；
+    其余取持股最多的那一行（通常是母基金，含旗下子公司）。"""
     ps = [p for p in e.get("persons") or [] if isinstance(p, dict)]
     ps = [p for p in ps if _f(p.get("shares")) is not None or _f(p.get("pct")) is not None] or ps
     if not ps:
         return None
-    return max(ps, key=lambda p: (_f(p.get("shares")) or 0, _f(p.get("pct")) or 0))
+    mine = [p for p in ps if p.get("cik") and p.get("cik") in set(fund_ciks or ())]
+    return max(mine or ps, key=lambda p: (_f(p.get("shares")) or 0, _f(p.get("pct")) or 0))
 
 
 def classify(sh, pct, psh, ppct, amend):
@@ -329,14 +413,16 @@ def classify(sh, pct, psh, ppct, amend):
     return ("UP" if d_pct > 0 else "DOWN" if d_pct < 0 else "SAME"), d_sh, d_pct
 
 
-def ownership_rows(events: dict, tickers: dict, pidx, fund_names: dict, caps: dict | None = None) -> list[dict]:
+def ownership_rows(events: dict, tickers: dict, pidx, fund_names: dict, caps: dict | None = None,
+                   fund_ciks: dict | None = None, splits: dict | None = None) -> list[dict]:
     # 同一家公司：有的申报写了公司编号（CIK），有的旧式申报只读出证券代码（CUSIP）。
     # 先从“两样都有”的申报里学到 CUSIP→CIK 的对应，再统一用 CIK 当键，这样新旧申报能接上。
-    cusip_cik = {}
+    cusip_cik, cik_cusip = {}, {}
     for e in events.values():
         iss = e.get("issuer") if isinstance(e, dict) and isinstance(e.get("issuer"), dict) else {}
-        if iss.get("cik") and iss.get("cusip"):
+        if iss.get("cik") and iss.get("cusip") and e.get("kind") in ("13D", "13G"):
             cusip_cik.setdefault(iss["cusip"], iss["cik"])
+            cik_cusip.setdefault(iss["cik"], iss["cusip"])
     items = []
     for acc, e in events.items():
         if not isinstance(e, dict) or e.get("kind") not in ("13D", "13G"):
@@ -345,23 +431,28 @@ def ownership_rows(events: dict, tickers: dict, pidx, fund_names: dict, caps: di
         key = (e.get("fund"), iss.get("cik") or cusip_cik.get(iss.get("cusip")) or iss.get("cusip") or f"acc:{acc}")
         when = _d(e.get("event_date")) or _d(e.get("fd"))
         items.append((key, when or dt.date.min, str(e.get("fd") or ""), acc, e, iss))
-    items.sort(key=lambda t: (str(t[0]), t[1], t[2], t[3]))
+    # 按申报先后排（不是按事件日）：有的修正申报事件日写的是几年前（科威特 2026 年交的申报写 2022 年），
+    # 按事件日排会和别的申报对错顺序。申报的先后才是持股变化的先后。
+    items.sort(key=lambda t: (str(t[0]), t[2], t[3]))
     rows, last = [], {}
     for key, when, fd, acc, e, iss in items:
-        mp = main_person(e) or {}
+        mp = main_person(e, (fund_ciks or {}).get(e.get("fund"), ())) or {}
         sh, pct = _f(mp.get("shares")), _f(mp.get("pct"))
         prev = last.get(key)
+        cusip = iss.get("cusip") or cik_cusip.get(iss.get("cik") or "")
+        if prev and prev.get("cusip") and cusip and prev["cusip"] != cusip:
+            prev = None                     # 同一家公司、不同类别的股票（CUSIP 不一样）：不能互相比
         psh, ppct = (prev["shares"], prev["pct"]) if prev else (None, None)
         dirn, d_sh, d_pct = classify(sh, pct, psh, ppct, bool(e.get("amend")))
         split = None
         if dirn in ("UP", "DOWN") and psh and sh and pct is not None and ppct is not None \
                 and abs(pct - ppct) <= max(0.3, 0.05 * ppct):
-            split = insight.split_factor(sh / psh, None, tol=0.01)
+            split = insight.split_factor(sh / psh, tol=0.01)
             if split:
                 dirn = "SPLIT"
-        cusip = iss.get("cusip")
         est = None
-        rp = ref_price(pidx, cusip, when if when != dt.date.min else None) if dirn != "SPLIT" else None
+        rp = (ref_price(pidx, cusip, when if when != dt.date.min else None, (splits or {}).get(cusip))
+              if dirn != "SPLIT" else None)
         if rp:
             p_date, px, src = rp
             base = d_sh if d_sh is not None else (sh if dirn == "NEW" else None)
@@ -371,6 +462,9 @@ def ownership_rows(events: dict, tickers: dict, pidx, fund_names: dict, caps: di
         rows.append({
             "acc": acc, "fund": e.get("fund"), "kind": e.get("kind"), "form": _s(e.get("form"), 30),
             "amend": bool(e.get("amend")), "fd": fd, "event_date": _s(e.get("event_date"), 10),
+            # 时间线上用的日期：事件日；但事件日比申报日早 150 天以上的（多半是写的老日子），用申报日
+            "when": (e.get("event_date") if (when != dt.date.min and _d(fd) and 0 <= (_d(fd) - when).days <= 150)
+                     else fd),
             "issuer": {"name": _s(iss.get("name"), 120), "cik": _s(iss.get("cik"), 10), "cusip": _s(cusip, 9),
                        "ticker": tickers.get(iss.get("cik") or "", None)},
             "shares": sh, "pct": pct,
@@ -388,7 +482,7 @@ def ownership_rows(events: dict, tickers: dict, pidx, fund_names: dict, caps: di
         row["guess"] = insight.guess_13(row, (caps or {}).get(e.get("fund")), (prev or {}).get("hits") or ())
         if sh is not None or pct is not None:
             hits = [h["zh"] for h in row["guess"].get("hits") or []]
-            last[key] = {"shares": sh, "pct": pct, "fd": fd, "form": e.get("form"),
+            last[key] = {"shares": sh, "pct": pct, "fd": fd, "form": e.get("form"), "cusip": cusip,
                          "hits": sorted(set(hits) | set((prev or {}).get("hits") or []))}
     rows.sort(key=lambda r: (r["fd"], r["acc"]), reverse=True)
     return rows
@@ -409,7 +503,8 @@ def chain_after(txs: list[dict]):
     return chain[-1][0]
 
 
-def insider_rows(events: dict, tickers: dict) -> list[dict]:
+def insider_rows(events: dict, tickers: dict, vehicles: set | None = None) -> list[dict]:
+    """vehicles = 在大股东公告里已经认出是“私募信贷基金/BDC”的公司 CIK（它们的 Form 4 买入是按承诺缴款）。"""
     rows = []
     for acc, e in events.items():
         if not isinstance(e, dict) or e.get("kind") != "F4":
@@ -436,7 +531,18 @@ def insider_rows(events: dict, tickers: dict) -> list[dict]:
                     for t in txs[:30]],
             "index_url": _s(e.get("index_url"), 300),
         })
-        rows[-1]["guess"] = insight.guess_f4(rows[-1])
+        rows[-1]["period"] = _s(e.get("period"), 10)
+        rows[-1]["guess"] = insight.guess_f4(rows[-1], (iss.get("cik") or "") in (vehicles or set()))
+    # Form 4/A 是对原件的更正：同一基金、同一家公司、同一个报告期，只留最晚的一份（不然同一笔交易算两次）
+    latest: dict = {}
+    for r in rows:
+        k = (r["fund"], (r["issuer"] or {}).get("cik"), r.get("period"))
+        if k[1] and k[2] and str(r.get("form") or "").upper().endswith("/A"):
+            if k not in latest or (r["fd"] or "") > (latest[k]["fd"] or ""):
+                latest[k] = r
+    if latest:
+        rows = [r for r in rows if not ((k := (r["fund"], (r["issuer"] or {}).get("cik"), r.get("period"))) in latest
+                                        and r is not latest[k] and (r["fd"] or "") <= (latest[k]["fd"] or ""))]
     rows.sort(key=lambda r: (r["fd"] or "", r["acc"]), reverse=True)
     return rows
 
@@ -446,10 +552,13 @@ def build_all(P, funds_cfg, events, h13f, tickers, filings, state, run_info) -> 
     names = {f["code"]: f.get("zh", f["code"]) for f in funds_cfg}
     caps = {f["code"]: _f(f.get("cap_pct")) for f in funds_cfg if _f(f.get("cap_pct"))}
     pidx = price_index(h13f)
-    own = ownership_rows(events, tickers, pidx, names, caps)
-    ins = insider_rows(events, tickers)
     effs = {f["code"]: effective(((h13f.get(f["code"]) or {}).get("filings")) or {}) for f in funds_cfg}
-    hist = quarter_history(funds_cfg, h13f, effs)
+    splits = detect_splits(effs)
+    fund_ciks = {f["code"]: set((f.get("ciks") or {}).keys()) for f in funds_cfg}
+    own = ownership_rows(events, tickers, pidx, names, caps, fund_ciks, splits)
+    vehicles = {(r["issuer"] or {}).get("cik") for r in own if r["guess"]["k"] == "FUNDCALL"} - {None}
+    ins = insider_rows(events, tickers, vehicles)
+    hist = quarter_history(funds_cfg, h13f, effs, splits)
     qsum, qfull = quarter_views(funds_cfg, effs, hist)
     today = _d(run_info.get("finished_at")) or dt.date.today()
     verified = state.get("verified") or {}

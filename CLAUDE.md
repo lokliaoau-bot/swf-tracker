@@ -82,7 +82,7 @@ gh 在 `C:\Users\Administrator\AppData\Local\Programs\gh\bin\gh.exe`（不在 PA
       2. 阿布扎比、卡塔尔大量 13D/A + Form 4 “买入”其实是向私募信贷基金 / BDC 按承诺缴款（名字有 BDC/Credit/Lending，或份额带小数）→ `FUNDCALL`
       3. 换代码 / 换股票类别（埃克森美孚改组、Lucid 合股、Alphabet A/C 股）→ `apply_swaps` 按 `name_key` 合并，标 `SWAP`
       4. 新上市或外国公司改在美国挂牌（SpaceX、阿斯利康、道达尔）第一次出现在 13F → `IPO`，不算进净买入（`NOT_TRADES`）
-      5. 拆股在股价大涨大跌时认不出（Booking 1 拆 25、KLA 1 拆 8）→ `split_factor` 两条规则 + `looks_like_split`（倍数说不准就不估金额）
+      5. 拆股在股价大涨大跌时认不出（Booking 1 拆 25、KLA）→ 第二轮审查已重写成 `build.detect_splits`（见下面第二轮）
       6. 13D 原文：“May 2” 被当成 may；“no board seats … non-voting observer” 被当成派董事；合并完成（过去式）另标“合并已完成”
       7. 指数型基金整只卖光大公司（挪威卖光卡特彼勒，道德排除）→ 提示查新闻；ETF 单独标；期权不列进“值得注意的动作”
 - [x] 第二次真实运行（run 45987468830，PARSER_VERSION=2 全部重读）：312 份、失败 0、53 秒。核对结果（用内置浏览器看 sec.gov 原文；
@@ -95,6 +95,24 @@ gh 在 `C:\Users\Administrator\AppData\Local\Programs\gh\bin\gh.exe`（不在 PA
 - [x] Pages 已开（2026-11-27，用户要求由 Claude Code 用 gh 开，main / root）：https://lokliaoau-bot.github.io/swf-tracker/
 - [ ] 用户在网页“GitHub 设置”里填自己的 Fine-grained token（只勾本仓库，Actions 读写、Contents 只读）后才能点按钮抓取；
       按钮默认抓 `main`。之后的改动照旧开新的 `dev-*` 分支，审查后再合并
+
+### 进行中：第二轮自我审查（2026-11-29，分支 `dev-r2`，重点：抓取和分析的准确性）
+用户要求“自我 review，重点提高抓取数据和分析的准确性”。都有测试（`tests/test_insight.py` 的 `test_review2_*` 和拆股那几个）。
+- [x] **拆股识别重写**（`build.detect_splits` / `pair_splits`）：原来单看一家基金的股数和价格，2026 年大涨大跌时误认了几十次
+      （刚好卖掉一半的 Vail、RingCentral、家得宝，买成两倍的 3M，软件股大跌时加仓一半的 Workday 等都被当成拆股、真买卖被藏起来），
+      还把 KLA 认成 1 拆 8。现在所有基金一起看：价格一步跳 ≥1.6 倍、各家股数都几乎正好跳同样的常见倍数才算；拆股要股价 ≥$30、
+      合股要 ≤$10；3 股变 2 股要 ≥2 家作证。真实数据认出 8 次：Netflix 1拆10、ServiceNow 1拆5、Brookfield 3股变2股、Booking 1拆25、
+      Carvana 1拆5、KLA 1拆10、CrowdStrike 1拆4、Amphenol 1拆2——除 Brookfield 外都上网查过公司公告。
+      Texas Pacific Land（1拆3，但只有 KIC 一家、股数正好×2）标“倍数看不准”、不估金额。
+- [x] “跟着整体一起变”的范围最多 ±8 个百分点（原来 2.5×MAD，KIC 有一季算出 ±50，减持一半也被说成跟整体走）
+- [x] 再平衡判断用拆股调整后的价格（原来拆股+顺便买卖的行会说成“股价跌了 75%”）
+- [x] 私募信贷/BDC：份额带小数只在持股 ≥20% 时才算（挪威对 Rogers Corp 被误认）；Form 4 只认名字或大股东公告里已认出的；
+      画像的“偏买入/偏卖出”不再把缴款算成买入（阿布扎比从“偏买入 8 次”改成“偏卖出 1 买 2 卖”）
+- [x] 13D/G 按申报先后比较（不是事件日；科威特有份 2026 年的申报事件日写 2022 年）；时间线日期用事件日，差 150 天以上用申报日
+- [x] 同一公司不同 CUSIP（不同类别股票）不互相比；缺 CUSIP 的用同公司别的申报补上 → 估算金额多了十几条
+- [x] 估算参考价：离事件日最多 100 天（原来 200 天），中间隔着拆股不估
+- [x] 13D 联合申报：先在本基金自己的 CIK 里挑那一行；Form 4/A 只留最新的，不和原件重复算（目前数据里还没有 4/A）
+- [ ] dev-r2 真实运行并核对 → 问用户要不要合并到 main
 
 
 **第三轮最可能出问题的地方**（离线测不到的）：真实 13G/13D XML 里没见过的写法；13F 持仓表文件名；旧式文本 13G 的正则；
